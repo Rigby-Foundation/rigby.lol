@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@rigby/ui": "workspace:*",
-    "@simplewebauthn/browser": "^13.2.2",
+    "@simplewebauthn/browser": "^14.2.0",
     "@simplewebauthn/server": "^13.2.2",
     "chess.js": "^1.4.0",
     "lucide-react": "^1.96.0",
