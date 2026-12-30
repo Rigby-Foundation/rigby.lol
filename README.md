@@ -1,5 +1,8 @@
 # Rigby (`rigby.lol`)
 
+[![CI](https://github.com/Rigby-Foundation/rigby.lol/actions/workflows/ci.yml/badge.svg)](https://github.com/Rigby-Foundation/rigby.lol/actions/workflows/ci.yml)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
+
 Open-source web platform monorepo for **Rigby Foundation** — built with **Bun**, **Turborepo**, **Next.js (App Router)**, **Tailwind CSS v4**, and **shadcn/ui**.
 
 Live production deployments:

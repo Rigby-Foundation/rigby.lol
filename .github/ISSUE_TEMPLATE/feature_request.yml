@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest a new feature or improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: app
+    attributes:
+      label: Target Service
+      options:
+        - rigby.lol (apps/www)
+        - drop.rigby.lol (apps/drop)
+        - mail.rigby.lol (apps/mail)
+        - chess.rigby.lol (apps/chess)
+        - maps.rigby.lol (apps/map)
+        - New service / General
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Description
+      description: Describe the feature you would like to see and why it would be useful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional Context
+      description: Screenshots, mockups, or technical ideas (optional).
