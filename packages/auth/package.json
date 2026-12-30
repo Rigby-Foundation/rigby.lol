@@ -1,0 +1,13 @@
+{
+  "name": "@rigby/auth",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "exports": {
+    "./oidc": "./src/oidc.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.1.2"
+  }
+}

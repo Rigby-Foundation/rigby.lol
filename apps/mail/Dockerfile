@@ -5,15 +5,18 @@ COPY --from=oven/bun:1-alpine /usr/local/bin/bun /usr/local/bin/bun
 
 COPY package.json bunfig.toml turbo.json tsconfig.base.json ./
 COPY packages/ui/package.json packages/ui/
+COPY packages/auth/package.json packages/auth/
 COPY apps/www/package.json apps/www/
 COPY apps/drop/package.json apps/drop/
 COPY apps/mail/package.json apps/mail/
 COPY apps/chess/package.json apps/chess/
 COPY apps/map/package.json apps/map/
+COPY apps/id/package.json apps/id/
 
 RUN bun install
 
 COPY packages/ui packages/ui
+COPY packages/auth packages/auth
 COPY apps/mail apps/mail
 
 ENV NEXT_TELEMETRY_DISABLED=1

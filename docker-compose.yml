@@ -7,6 +7,33 @@ services:
     ports:
       - "${WWW_PORT:-3000}:3000"
 
+  rigby-id-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${ID_DB_USER:-rigby}
+      - POSTGRES_PASSWORD=${ID_DB_PASSWORD:-change_me_in_env}
+      - POSTGRES_DB=${ID_DB_NAME:-rigby_id}
+    volumes:
+      - id_pgdata:/var/lib/postgresql/data
+
+  rigby-id:
+    build:
+      context: .
+      dockerfile: apps/id/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - rigby-id-postgres
+    ports:
+      - "${ID_PORT:-3005}:3000"
+    environment:
+      - PORT=3000
+      - DATABASE_URL=postgresql://${ID_DB_USER:-rigby}:${ID_DB_PASSWORD:-change_me_in_env}@rigby-id-postgres:5432/${ID_DB_NAME:-rigby_id}
+      - SESSION_SECRET=${ID_SESSION_SECRET:-change_me_to_a_long_random_hex_string}
+      - RIGBY_ID_ISSUER=${RIGBY_ID_ISSUER:-http://localhost:3005}
+      - WEBAUTHN_RP_ID=${ID_WEBAUTHN_RP_ID:-localhost}
+      - WEBAUTHN_ORIGIN=${ID_WEBAUTHN_ORIGIN:-http://localhost:3005}
+
   rigby-drop:
     build:
       context: .
@@ -19,8 +46,12 @@ services:
       - PORT=3000
       - WS_PORT=8092
       - DATA_DIR=/data
+      - SESSION_SECRET=${DROP_SESSION_SECRET:-change_me_drop_secret}
       - MAX_UPLOAD_BYTES=${DROP_MAX_UPLOAD_BYTES:-104857600}
       - MAX_TOTAL_STORAGE_BYTES=${DROP_MAX_TOTAL_STORAGE_BYTES:-5368709120}
+      - RIGBY_ID_ISSUER=${RIGBY_ID_ISSUER:-http://localhost:3005}
+      - RIGBY_ID_INTERNAL_URL=http://rigby-id:3000
+      - RIGBY_ID_CLIENT_ID=rigby-drop
     volumes:
       - drop_data:/data
 
@@ -40,6 +71,9 @@ services:
       - SMTP_USER=${SMTP_USER:-}
       - SMTP_PASS=${SMTP_PASS:-}
       - SMTP_FROM=${SMTP_FROM:-noreply@example.com}
+      - RIGBY_ID_ISSUER=${RIGBY_ID_ISSUER:-http://localhost:3005}
+      - RIGBY_ID_INTERNAL_URL=http://rigby-id:3000
+      - RIGBY_ID_CLIENT_ID=rigby-mail
     volumes:
       - mail_data:/data
 
@@ -60,6 +94,7 @@ services:
     restart: unless-stopped
     depends_on:
       - rigby-chess-postgres
+      - rigby-id
     ports:
       - "${CHESS_PORT:-3003}:3000"
       - "${CHESS_WS_PORT:-8093}:8093"
@@ -70,6 +105,9 @@ services:
       - SESSION_SECRET=${CHESS_SESSION_SECRET:-change_me_to_a_long_random_hex_string}
       - WEBAUTHN_RP_ID=${CHESS_WEBAUTHN_RP_ID:-localhost}
       - WEBAUTHN_ORIGIN=${CHESS_WEBAUTHN_ORIGIN:-http://localhost:3003}
+      - RIGBY_ID_ISSUER=${RIGBY_ID_ISSUER:-http://localhost:3005}
+      - RIGBY_ID_INTERNAL_URL=http://rigby-id:3000
+      - RIGBY_ID_CLIENT_ID=rigby-chess
 
   rigby-maps:
     build:
@@ -80,10 +118,15 @@ services:
       - "${MAPS_PORT:-3004}:3000"
     environment:
       - PORT=3000
+      - SESSION_SECRET=${MAPS_SESSION_SECRET:-change_me_maps_secret}
       - MAPTILER_KEY=${MAPTILER_KEY:-}
       - MAPTILER_REFERER=${MAPTILER_REFERER:-http://localhost:3004/}
+      - RIGBY_ID_ISSUER=${RIGBY_ID_ISSUER:-http://localhost:3005}
+      - RIGBY_ID_INTERNAL_URL=http://rigby-id:3000
+      - RIGBY_ID_CLIENT_ID=rigby-maps
 
 volumes:
+  id_pgdata:
   drop_data:
   mail_data:
   chess_pgdata:

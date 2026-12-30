@@ -11,6 +11,7 @@ import {
   Map as MapIcon,
   Server,
   Shield,
+  ShieldCheck,
   Upload,
   Zap,
 } from "lucide-react";
@@ -41,6 +42,9 @@ const DICT: Record<Lang, Record<string, string>> = {
       "Open-source privacy software, encrypted web utilities, and OS engineering under Rigby Foundation.",
     kage_desc:
       "Cross-platform VPN and proxy client powered by Xray and TodayCore, focused on clean UX and zero telemetry.",
+    id_desc:
+      "Unified OpenID Connect (OIDC) & OAuth 2.0 identity provider for the Rigby ecosystem with Passkeys, TOTP 2FA, and a developer app portal.",
+    open_id: "Open RigbyID ↗",
     drop_desc:
       "Zero-knowledge encrypted text and temporary file drops (AES-256-GCM in browser) plus instant WebRTC P2P transfers.",
     chess_desc:
@@ -111,6 +115,9 @@ const DICT: Record<Lang, Record<string, string>> = {
       "Открытый софт для приватности, шифрованные веб-сервисы и системная разработка Rigby Foundation.",
     kage_desc:
       "Кроссплатформенный VPN/прокси-клиент на базе Xray и TodayCore с чистым интерфейсом и без телеметрии.",
+    id_desc:
+      "Единый OpenID Connect (OIDC) и OAuth 2.0 провайдер аккаунтов экосистемы Rigby с Passkeys, 2FA и порталом разработчиков.",
+    open_id: "Открыть RigbyID ↗",
     drop_desc:
       "Шифрованный обмен текстом и временными файлами (AES-256-GCM в браузере) плюс мгновенная P2P-передача через WebRTC.",
     chess_desc:
@@ -201,6 +208,14 @@ export function HomeClient() {
   };
 
   const privacyProjects = [
+    {
+      href: "https://id.rigby.lol",
+      icon: ShieldCheck,
+      tag: "id.rigby.lol",
+      title: "RigbyID",
+      desc: t.id_desc,
+      cta: t.open_id,
+    },
     {
       href: "https://github.com/Rigby-Foundation/Kage",
       icon: Shield,
@@ -307,6 +322,12 @@ export function HomeClient() {
               className="font-mono text-xs px-2.5 h-8"
             >
               {lang === "en" ? "RU" : "EN"}
+            </Button>
+            <Button asChild variant="outline" size="sm" className="h-8 px-3 text-xs">
+              <a href="https://id.rigby.lol">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#FF5A1F]" />
+                <span>RigbyID</span>
+              </a>
             </Button>
             <Button asChild variant="default" size="sm" className="h-8 px-3">
               <a
@@ -532,6 +553,11 @@ export function HomeClient() {
                 {t.footer_privacy_group}
               </h4>
               <ul className="space-y-2 text-sm text-zinc-400">
+                <li>
+                  <a href="https://id.rigby.lol" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
+                    RigbyID
+                  </a>
+                </li>
                 <li>
                   <a href="https://github.com/Rigby-Foundation/Kage" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
                     Kage VPN Client

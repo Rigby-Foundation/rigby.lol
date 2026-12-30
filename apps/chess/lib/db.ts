@@ -68,6 +68,7 @@ async function initSchema(pool: Pool): Promise<void> {
       puzzle_rush_best INTEGER NOT NULL DEFAULT 0,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS rigby_id_sub TEXT UNIQUE;
 
     CREATE TABLE IF NOT EXISTS passkeys (
       id TEXT PRIMARY KEY,

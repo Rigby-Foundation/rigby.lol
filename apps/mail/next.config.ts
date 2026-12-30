@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  transpilePackages: ["@rigby/ui"],
+  transpilePackages: ["@rigby/ui", "@rigby/auth"],
   serverExternalPackages: ["node:sqlite"],
   async headers() {
     return [

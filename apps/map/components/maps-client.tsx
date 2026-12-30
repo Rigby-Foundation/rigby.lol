@@ -11,6 +11,7 @@ import {
   EyeOff,
   Hexagon,
   Layers,
+  LogOut,
   MapPin,
   MousePointer2,
   MoveUpRight,
@@ -20,6 +21,7 @@ import {
   Ruler,
   Search,
   Share2,
+  ShieldCheck,
   Spline,
   Trash2,
   Undo2,
@@ -211,6 +213,16 @@ export function MapsClient() {
 
   // Panels & search & toast
   const [sidebarOpen, setSidebarOpen] = React.useState(true);
+  const [rigbyUser, setRigbyUser] = React.useState<{ username: string } | null>(null);
+
+  React.useEffect(() => {
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.authenticated && d.user) setRigbyUser(d.user);
+      })
+      .catch(() => {});
+  }, []);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [searching, setSearching] = React.useState(false);
   const [toast, setToast] = React.useState<string | null>(null);
@@ -608,6 +620,33 @@ export function MapsClient() {
           >
             {lang === "en" ? "RU" : "EN"}
           </Button>
+          {rigbyUser ? (
+            <div className="hidden sm:inline-flex items-center gap-1">
+              <Button asChild variant="outline" size="sm" className="h-8 px-2.5 text-xs font-mono">
+                <a href="https://id.rigby.lol">@{rigbyUser.username}</a>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-zinc-400 hover:text-white"
+                title="Sign out"
+                onClick={async () => {
+                  await fetch("/api/auth/logout", { method: "POST" });
+                  setRigbyUser(null);
+                }}
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          ) : (
+            <Button asChild variant="outline" size="sm" className="hidden sm:inline-flex h-8 px-2.5 text-xs">
+              <a href="/api/auth/rigby/start">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#FF5A1F]" />
+                <span>RigbyID</span>
+              </a>
+            </Button>
+          )}
           <Button
             type="button"
             variant={sidebarOpen ? "default" : "outline"}

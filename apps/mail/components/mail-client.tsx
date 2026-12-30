@@ -110,6 +110,18 @@ export function MailClient() {
   const [codeError, setCodeError] = React.useState("");
   const [authBusy, setAuthBusy] = React.useState(false);
 
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get("rigby_err");
+    if (err === "no_email") {
+      setCodeError(
+        "Your RigbyID doesn't have an external inbox email set yet. Add one at id.rigby.lol or sign in with a 6-digit code below."
+      );
+    } else if (err && err !== "canceled") {
+      setCodeError(`RigbyID sign-in error: ${err}`);
+    }
+  }, []);
+
   // Dashboard state
   const [aliases, setAliases] = React.useState<AliasItem[]>([]);
   const [limit, setLimit] = React.useState(25);
@@ -318,7 +330,27 @@ export function MailClient() {
             </div>
 
             <Card className="max-w-lg">
-              <CardContent>
+              <CardContent className="space-y-4">
+                {step === "email" && (
+                  <>
+                    <Button asChild variant="brand" className="w-full">
+                      <a href="/api/auth/rigby/start">
+                        <Shield className="h-4 w-4" />
+                        <span>
+                          {lang === "ru" ? "Войти через RigbyID" : "Continue with RigbyID"}
+                        </span>
+                      </a>
+                    </Button>
+                    <div className="relative flex items-center justify-center">
+                      <div className="absolute inset-0 flex items-center">
+                        <div className="w-full border-t border-white/[0.08]" />
+                      </div>
+                      <span className="relative bg-[#0c0c0f] px-2.5 text-[11px] uppercase text-zinc-500">
+                        {lang === "ru" ? "или код на почту" : "or 6-digit email code"}
+                      </span>
+                    </div>
+                  </>
+                )}
                 {step === "email" ? (
                   <form onSubmit={handleSendCode} className="space-y-4">
                     <div className="flex flex-col gap-2">
