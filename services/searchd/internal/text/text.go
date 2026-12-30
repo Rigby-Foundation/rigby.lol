@@ -128,20 +128,21 @@ func TermFrequencies(input string) (map[string]int, int) {
 	return tf, len(toks)
 }
 
-// BuildSnippet picks the highest-density matching window in body/meta text and returns clean snippet text.
+// BuildSnippet prefers the page's <meta name="description"> (or og:description),
+// falling back to the best matching body excerpt only when no meta description exists.
 func BuildSnippet(body, metaDesc string, rawTerms []string, maxLen int) string {
 	if maxLen <= 0 {
-		maxLen = 220
+		maxLen = 240
+	}
+	cleanMeta := strings.Join(strings.Fields(metaDesc), " ")
+	if len(cleanMeta) >= 12 {
+		return truncateRunes(cleanMeta, maxLen)
 	}
 	cleanBody := strings.Join(strings.Fields(body), " ")
-	cleanMeta := strings.Join(strings.Fields(metaDesc), " ")
 	if cleanBody == "" {
 		return truncateRunes(cleanMeta, maxLen)
 	}
 	if len(rawTerms) == 0 {
-		if len(cleanMeta) >= 40 {
-			return truncateRunes(cleanMeta, maxLen)
-		}
 		return truncateRunes(cleanBody, maxLen)
 	}
 

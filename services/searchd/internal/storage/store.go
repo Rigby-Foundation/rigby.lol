@@ -17,6 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/Rigby-Foundation/rigby.lol/services/searchd/internal/query"
+	"github.com/Rigby-Foundation/rigby.lol/services/searchd/internal/rank"
 	"github.com/Rigby-Foundation/rigby.lol/services/searchd/internal/text"
 )
 
@@ -636,7 +637,7 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 		}, nil
 	}
 
-	cacheKey := fmt.Sprintf("q=%s&p=%d&n=%d", pq.Normalized, page, perPage)
+	cacheKey := fmt.Sprintf("v4:q=%s&p=%d&n=%d", pq.Normalized, page, perPage)
 
 	// Record query popularity asynchronously for hot-topic promotion
 	go s.recordQueryHit(pq.Normalized, pq.Terms)
@@ -758,14 +759,14 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 			rows.Close()
 		}
 	} else {
-		// BM25F scoring across all query terms
+		// BM25F scoring across all query terms (with field TF saturation so title/URL stuffing can't game ranking)
 		const (
-			k1      = 1.4
-			b       = 0.72
-			wTitle  = 4.5
-			wURL    = 2.8
-			wHead   = 2.2
-			wBody   = 1.0
+			k1     = 1.35
+			b      = 0.65
+			wTitle = 4.2
+			wURL   = 2.6
+			wHead  = 1.8
+			wBody  = 1.0
 		)
 		titleReq := make(map[string]struct{}, len(pq.TitleTerms))
 		for _, tt := range pq.TitleTerms {
@@ -788,19 +789,28 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 				if mustBeInTitle && p.TitleTF == 0 {
 					continue
 				}
-				weightedTF := float64(p.TitleTF)*wTitle +
-					float64(p.URLTF)*wURL +
-					float64(p.HeadingTF)*wHead +
-					float64(p.BodyTF)*wBody
-				if weightedTF <= 0 {
+				// Saturate title/URL/heading TF so repeating a brand 4x doesn't beat a clean homepage title
+				tTF := math.Min(float64(p.TitleTF), 2.0)
+				uTF := math.Min(float64(p.URLTF), 2.0)
+				hTF := math.Min(float64(p.HeadingTF), 4.0)
+				bTF := float64(p.BodyTF)
+
+				dl := float64(p.DocLen)
+				if dl < 30 {
+					dl = 30
+				}
+				bodyNorm := 1.0 - b + b*(dl/avgDocLen)
+				// Separate length-independent title/URL BM25 from length-normalized body BM25
+				titleUrlScore := idf * ((tTF*wTitle + uTF*wURL) * (k1 + 1.0)) / ((tTF*wTitle + uTF*wURL) + k1)
+				bodyPart := hTF*wHead + bTF*wBody
+				bodyScore := 0.0
+				if bodyPart > 0 {
+					bodyScore = idf * ((bodyPart * (k1 + 1.0)) / (bodyPart + k1*bodyNorm))
+				}
+				bm25 := titleUrlScore + bodyScore
+				if bm25 <= 0 {
 					continue
 				}
-				dl := float64(p.DocLen)
-				if dl < 1 {
-					dl = 1
-				}
-				norm := 1.0 - b + b*(dl/avgDocLen)
-				bm25 := idf * ((weightedTF * (k1 + 1.0)) / (weightedTF + k1*norm))
 
 				acc := scores[p.DocID]
 				if acc == nil {
@@ -812,6 +822,42 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 				if p.TitleTF > 0 {
 					acc.titleMatched++
 				}
+			}
+		}
+
+		// Navigational candidate injection: ALWAYS pull direct root-domain & exact-title matches into the pool
+		// so authoritative homepages (archlinux.org, google.com, github.com, rigby.lol, wikipedia.org, python.org)
+		// are never dropped by the BM25 candidate cutoff!
+		compactQ := rank.CompactAlphaNum(pq.Normalized)
+		if len(compactQ) >= 2 && pq.SiteFilter == "" {
+			navRows, err := s.db.Query(
+				`SELECT id, pagerank FROM docs
+				 WHERE host LIKE ? OR host LIKE ? OR host LIKE ? OR host LIKE ? OR LOWER(title) = ?
+				 ORDER BY LENGTH(url) ASC, pagerank DESC
+				 LIMIT 50`,
+				compactQ+".%", "www."+compactQ+".%", compactQ+"-%", "en."+compactQ+".%", pq.Normalized,
+			)
+			if err == nil {
+				for navRows.Next() {
+					var id int64
+					var pr float64
+					if navRows.Scan(&id, &pr) == nil {
+						if _, ex := excludedDocs[id]; ex {
+							continue
+						}
+						acc := scores[id]
+						if acc == nil {
+							scores[id] = &docAccum{
+								score:        4.0 + math.Log1p(pr)*0.5,
+								matchedTerms: len(pq.Terms),
+								titleMatched: 1,
+							}
+						} else if acc.matchedTerms < len(pq.Terms) {
+							acc.matchedTerms = len(pq.Terms)
+						}
+					}
+				}
+				navRows.Close()
 			}
 		}
 	}
@@ -829,21 +875,21 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 		coverageBoost := 1.0
 		if numTerms > 1 {
 			ratio := float64(acc.matchedTerms) / float64(numTerms)
-			coverageBoost = 0.45 + 0.85*ratio*ratio
+			coverageBoost = 0.40 + 0.90*ratio*ratio
 			if acc.matchedTerms == numTerms {
-				coverageBoost *= 1.35
+				coverageBoost *= 1.40
 			}
 		}
 		if acc.titleMatched > 0 {
-			coverageBoost *= 1.12
+			coverageBoost *= 1.15
 		}
 		cands = append(cands, cand{docID: id, score: acc.score * coverageBoost, hits: acc.matchedTerms})
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
 
-	// Inspect up to top 250 candidates to apply PageRank, site filter, phrase match & domain diversity
-	if len(cands) > 250 {
-		cands = cands[:250]
+	// Inspect up to top 800 candidates for full navigational, PageRank, boilerplate & domain-diversity ranking
+	if len(cands) > 800 {
+		cands = cands[:800]
 	}
 
 	type docMeta struct {
@@ -854,6 +900,7 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 		metaDesc    string
 		preview     string
 		wordCount   int
+		contentHash string
 		pagerank    float64
 		isHot       int
 		coldPackID  int
@@ -862,16 +909,22 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 		crawledAt   int64
 	}
 
-	var ranked []SearchHit
-	hostCounts := make(map[string]int)
+	type preRanked struct {
+		hit         SearchHit
+		rootDomain  string
+		normTitle   string
+		contentHash string
+	}
+
+	var preList []preRanked
 
 	for _, c := range cands {
 		var m docMeta
 		err := s.db.QueryRow(
-			`SELECT id, url, host, title, meta_desc, preview_text, word_count, pagerank, is_hot, cold_pack_id, cold_offset, cold_len, crawled_at
+			`SELECT id, url, host, title, meta_desc, preview_text, word_count, content_hash, pagerank, is_hot, cold_pack_id, cold_offset, cold_len, crawled_at
 			 FROM docs WHERE id = ?`,
 			c.docID,
-		).Scan(&m.id, &m.url, &m.host, &m.title, &m.metaDesc, &m.preview, &m.wordCount, &m.pagerank, &m.isHot, &m.coldPackID, &m.coldOffset, &m.coldLen, &m.crawledAt)
+		).Scan(&m.id, &m.url, &m.host, &m.title, &m.metaDesc, &m.preview, &m.wordCount, &m.contentHash, &m.pagerank, &m.isHot, &m.coldPackID, &m.coldOffset, &m.coldLen, &m.crawledAt)
 		if err != nil {
 			continue
 		}
@@ -881,7 +934,7 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 			continue
 		}
 
-		// Load full body from HDD only when needed for exact phrase verification or deep snippets
+		// Load full body from HDD only when needed for exact phrase verification
 		bodyForSnippet := m.preview
 		if len(pq.Phrases) > 0 {
 			lowerJoined := strings.ToLower(m.title + " " + m.metaDesc + " " + m.preview)
@@ -911,42 +964,70 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 			}
 		}
 
-		// Domain diversity dampening (so one site doesn't monopolize all 15 slots unless site: filtered)
-		divPenalty := 1.0
-		if pq.SiteFilter == "" {
-			cnt := hostCounts[m.host]
-			if cnt >= 3 {
-				divPenalty = 0.45
-			} else if cnt >= 1 {
-				divPenalty = 0.82
-			}
-		}
-		hostCounts[m.host]++
-
-		httpsBoost := 1.0
-		if strings.HasPrefix(m.url, "https://") {
-			httpsBoost = 1.05
-		}
-		prBoost := 1.0 + math.Log1p(m.pagerank*4.0)*0.45
-		finalScore := c.score * prBoost * httpsBoost * divPenalty
+		signalMult := rank.ComputeSignals(m.url, m.title, pq.Normalized, pq.RawTerms, pq.SiteFilter)
+		prBoost := 1.0 + math.Log1p(m.pagerank*2.5)*0.75
+		finalScore := c.score * prBoost * signalMult
 
 		tierLabel := "HDD-COLD"
 		if m.isHot == 1 {
 			tierLabel = "SSD-HOT"
 		}
 
-		ranked = append(ranked, SearchHit{
-			DocID:       m.id,
-			URL:         m.url,
-			Host:        m.host,
-			Title:       m.title,
-			Snippet:     text.BuildSnippet(bodyForSnippet, m.metaDesc, pq.RawTerms, 220),
-			Score:       math.Round(finalScore*100) / 100,
-			PageRank:    math.Round(m.pagerank*1000) / 1000,
-			WordCount:   m.wordCount,
-			CrawledAt:   m.crawledAt,
-			StorageTier: tierLabel,
+		dp := rank.ParseDomain(m.host)
+		preList = append(preList, preRanked{
+			rootDomain:  dp.RootDomain,
+			normTitle:   strings.ToLower(strings.TrimSpace(m.title)),
+			contentHash: m.contentHash,
+			hit: SearchHit{
+				DocID:       m.id,
+				URL:         m.url,
+				Host:        m.host,
+				Title:       m.title,
+				Snippet:     text.BuildSnippet(bodyForSnippet, m.metaDesc, pq.RawTerms, 240),
+				Score:       math.Round(finalScore*100) / 100,
+				PageRank:    math.Round(m.pagerank*1000) / 1000,
+				WordCount:   m.wordCount,
+				CrawledAt:   m.crawledAt,
+				StorageTier: tierLabel,
+			},
 		})
+	}
+
+	// Sort by true relevance BEFORE deduplication & registrable-domain diversity dampening!
+	sort.Slice(preList, func(i, j int) bool { return preList[i].hit.Score > preList[j].hit.Score })
+
+	// Deduplicate identical titles on same host & duplicate content hashes, then apply eTLD+1 domain diversity
+	seenHostTitle := make(map[string]struct{}, len(preList))
+	seenContent := make(map[string]struct{}, len(preList))
+	rootCounts := make(map[string]int)
+	var ranked []SearchHit
+
+	for _, item := range preList {
+		htKey := item.hit.Host + "|" + item.normTitle
+		if _, dup := seenHostTitle[htKey]; dup {
+			continue
+		}
+		if item.contentHash != "" {
+			if _, dup := seenContent[item.contentHash]; dup {
+				continue
+			}
+			seenContent[item.contentHash] = struct{}{}
+		}
+		seenHostTitle[htKey] = struct{}{}
+
+		hit := item.hit
+		if pq.SiteFilter == "" {
+			cnt := rootCounts[item.rootDomain]
+			if cnt == 1 {
+				hit.Score = math.Round(hit.Score*0.62*100) / 100
+			} else if cnt == 2 {
+				hit.Score = math.Round(hit.Score*0.35*100) / 100
+			} else if cnt >= 3 {
+				hit.Score = math.Round(hit.Score*0.18*100) / 100
+			}
+		}
+		rootCounts[item.rootDomain]++
+		ranked = append(ranked, hit)
 	}
 
 	sort.Slice(ranked, func(i, j int) bool { return ranked[i].Score > ranked[j].Score })
@@ -962,22 +1043,26 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 	}
 	pageHits := ranked[startIdx:endIdx]
 
-	// Enrich top visible page results with deep snippets from HDD if preview didn't contain query terms
+	// Only fall back to HDD body excerpt when a page has no meta description at all
 	for i := range pageHits {
-		lowerSnip := strings.ToLower(pageHits[i].Snippet)
-		hasTerm := false
-		for _, rt := range pq.RawTerms {
-			if len(rt) >= 2 && strings.Contains(lowerSnip, rt) {
-				hasTerm = true
-				break
+		var metaDesc string
+		var packID, coldLen int
+		var coldOff int64
+		if s.db.QueryRow(`SELECT meta_desc, cold_pack_id, cold_offset, cold_len FROM docs WHERE id = ?`, pageHits[i].DocID).Scan(&metaDesc, &packID, &coldOff, &coldLen) == nil {
+			if len(strings.TrimSpace(metaDesc)) >= 12 {
+				continue
 			}
-		}
-		if !hasTerm && len(pq.RawTerms) > 0 {
-			var packID, coldLen int
-			var coldOff int64
-			if s.db.QueryRow(`SELECT cold_pack_id, cold_offset, cold_len FROM docs WHERE id = ?`, pageHits[i].DocID).Scan(&packID, &coldOff, &coldLen) == nil && packID > 0 {
+			lowerSnip := strings.ToLower(pageHits[i].Snippet)
+			hasTerm := false
+			for _, rt := range pq.RawTerms {
+				if len(rt) >= 2 && strings.Contains(lowerSnip, rt) {
+					hasTerm = true
+					break
+				}
+			}
+			if !hasTerm && len(pq.RawTerms) > 0 && packID > 0 {
 				if coldDoc, err := s.HDD.ReadDocument(packID, coldOff, coldLen); err == nil {
-					pageHits[i].Snippet = text.BuildSnippet(coldDoc.Body, coldDoc.MetaDesc, pq.RawTerms, 220)
+					pageHits[i].Snippet = text.BuildSnippet(coldDoc.Body, coldDoc.MetaDesc, pq.RawTerms, 240)
 				}
 			}
 		}

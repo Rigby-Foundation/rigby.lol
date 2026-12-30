@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rigby-Foundation/rigby.lol/services/searchd/internal/rank"
 	"github.com/Rigby-Foundation/rigby.lol/services/searchd/internal/storage"
 )
 
@@ -25,11 +26,42 @@ var StarterSeeds = []string{
 	"https://drop.rigby.lol/",
 	"https://mail.rigby.lol/",
 	"https://maps.rigby.lol/",
+	"https://search.rigby.lol/",
 	"https://rigbyhost.com/",
 	"https://github.com/Rigby-Foundation",
 
-	// Knowledge & Reference
+	// Major Root Homepages (so navigational queries always resolve to canonical roots!)
+	"https://www.google.com/",
+	"https://www.youtube.com/",
+	"https://github.com/",
+	"https://www.wikipedia.org/",
 	"https://en.wikipedia.org/wiki/Main_Page",
+	"https://archlinux.org/",
+	"https://www.mozilla.org/",
+	"https://www.python.org/",
+	"https://www.rust-lang.org/",
+	"https://go.dev/",
+	"https://ziglang.org/",
+	"https://nodejs.org/",
+	"https://bun.sh/",
+	"https://nextjs.org/",
+	"https://www.postgresql.org/",
+	"https://www.sqlite.org/",
+	"https://www.kernel.org/",
+	"https://www.debian.org/",
+	"https://ubuntu.com/",
+	"https://fedoraproject.org/",
+	"https://nixos.org/",
+	"https://www.cloudflare.com/",
+	"https://stackoverflow.com/",
+	"https://reddit.com/",
+	"https://discord.com/",
+	"https://telegram.org/",
+	"https://store.steampowered.com/",
+	"https://lichess.org/",
+	"https://www.chess.com/",
+
+	// Knowledge & Reference
 	"https://en.wikipedia.org/wiki/Computer_science",
 	"https://en.wikipedia.org/wiki/Linux",
 	"https://en.wikipedia.org/wiki/Chess",
@@ -138,11 +170,9 @@ func (c *Crawler) SeedStarterURLs() int {
 }
 
 func (c *Crawler) Start(ctx context.Context) {
-	// Seed frontier if empty
-	st := c.store.Stats()
-	if st.IndexedDocs == 0 && st.FrontierPending == 0 {
-		added := c.SeedStarterURLs()
-		log.Printf("[crawler] seeded %d starter URLs into frontier", added)
+	// Always ensure any newly added canonical root starter seeds are queued (deduplicated)
+	if added := c.SeedStarterURLs(); added > 0 {
+		log.Printf("[crawler] seeded %d new starter root URLs into frontier", added)
 	}
 
 	// Periodic PageRank + Hot Tier promotion worker
@@ -383,13 +413,23 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 	}
 	c.recentMu.Unlock()
 
-	// Enqueue discovered links up to maxDepth (giving cross-domain links slightly higher priority for web breadth!)
+	// Enqueue discovered links up to maxDepth AND always auto-discover the apex root homepage of every domain!
 	if item.Depth < c.maxDepth && len(extracted.Links) > 0 {
 		var sameDomain []string
 		var crossDomain []string
+		var rootHomepages []string
+		seenRoots := make(map[string]struct{})
 		for _, link := range extracted.Links {
 			if lu, err := url.Parse(link); err == nil {
-				if strings.ToLower(lu.Hostname()) == finalHost {
+				lh := strings.ToLower(lu.Hostname())
+				dp := rank.ParseDomain(lh)
+				if dp.RootDomain != "" {
+					if _, ok := seenRoots[dp.RootDomain]; !ok && len(rootHomepages) < 15 {
+						seenRoots[dp.RootDomain] = struct{}{}
+						rootHomepages = append(rootHomepages, "https://"+dp.RootDomain+"/")
+					}
+				}
+				if lh == finalHost {
 					if len(sameDomain) < 20 {
 						sameDomain = append(sameDomain, link)
 					}
@@ -403,6 +443,9 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 		nextPriority := item.Priority * 0.72
 		if nextPriority < 0.2 {
 			nextPriority = 0.2
+		}
+		if len(rootHomepages) > 0 {
+			c.store.EnqueueURLs(rootHomepages, 1, 8.5)
 		}
 		c.store.EnqueueURLs(crossDomain, item.Depth+1, nextPriority*1.15)
 		c.store.EnqueueURLs(sameDomain, item.Depth+1, nextPriority*0.85)

@@ -11,9 +11,7 @@ import {
   ExternalLink,
   HardDrive,
   Search,
-  Zap,
 } from "lucide-react";
-import { Badge } from "@rigby/ui/components/badge";
 import { Button } from "@rigby/ui/components/button";
 import { Input } from "@rigby/ui/components/input";
 import { RigbyLogo } from "@rigby/ui/components/rigby-logo";
@@ -83,12 +81,6 @@ function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
       )}
     </>
   );
-}
-
-function tierBadgeStyle(tier: string): string {
-  if (tier.startsWith("L1-RAM")) return "border-emerald-500/40 text-emerald-300";
-  if (tier.startsWith("L2-SSD")) return "border-sky-500/40 text-sky-300";
-  return "border-amber-500/40 text-amber-300";
 }
 
 export function SearchClient() {
@@ -276,18 +268,12 @@ export function SearchClient() {
         </Button>
       </form>
 
-      {/* Meta & Cache Tier Indicator */}
+      {/* Result Count */}
       {data && !loading && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3 text-xs text-zinc-400">
-          <div className="flex flex-wrap items-center gap-2.5 font-mono">
-            <span>
-              <strong className="text-white">{data.totalHits.toLocaleString()}</strong>{" "}
-              {lang === "ru" ? "результатов" : "results"} ({data.elapsedMs} ms)
-            </span>
-            <Badge variant="default" className={`text-[10px] font-mono ${tierBadgeStyle(data.cacheTier)}`}>
-              <Zap className="h-2.5 w-2.5 mr-1" />
-              {data.cacheTier}
-            </Badge>
+          <div className="font-mono">
+            <strong className="text-white">{data.totalHits.toLocaleString()}</strong>{" "}
+            {lang === "ru" ? "результатов" : "results"} ({data.elapsedMs} ms)
           </div>
           <Link href="/submit" className="text-xs text-zinc-500 hover:text-white transition-colors">
             {lang === "ru" ? "Нет нужного сайта? Добавить URL →" : "Missing a site? Submit URL →"}
@@ -335,15 +321,6 @@ export function SearchClient() {
                 <span>·</span>
                 <span className="truncate max-w-md font-mono text-[11px] text-zinc-600">
                   {hit.url.replace(/^https?:\/\//, "")}
-                </span>
-                <span
-                  className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${
-                    hit.storageTier === "SSD-HOT"
-                      ? "border-sky-500/30 text-sky-400"
-                      : "border-white/[0.08] text-zinc-500"
-                  }`}
-                >
-                  {hit.storageTier}
                 </span>
               </div>
 
