@@ -28,16 +28,23 @@ type Posting struct {
 
 // SearchHit is one ranked search result returned to the frontend.
 type SearchHit struct {
-	DocID       int64   `json:"id"`
-	URL         string  `json:"url"`
-	Host        string  `json:"host"`
-	Title       string  `json:"title"`
-	Snippet     string  `json:"snippet"`
-	Score       float64 `json:"score"`
-	PageRank    float64 `json:"pagerank"`
-	WordCount   int     `json:"wordCount"`
-	CrawledAt   int64   `json:"crawledAt"`
-	StorageTier string  `json:"storageTier"` // "SSD-HOT" or "HDD-COLD"
+	DocID       int64           `json:"id"`
+	URL         string          `json:"url"`
+	Host        string          `json:"host"`
+	Title       string          `json:"title"`
+	Snippet     string          `json:"snippet"`
+	SiteName    string          `json:"siteName,omitempty"`
+	Favicon     string          `json:"favicon,omitempty"`
+	Lang        string          `json:"lang,omitempty"`
+	PublishedAt string          `json:"publishedAt,omitempty"`
+	NoSnippet   bool            `json:"noSnippet,omitempty"`
+	SchemaType  string          `json:"schemaType,omitempty"`
+	Rich        json.RawMessage `json:"rich,omitempty"`
+	Score       float64         `json:"score"`
+	PageRank    float64         `json:"pagerank"`
+	WordCount   int             `json:"wordCount"`
+	CrawledAt   int64           `json:"crawledAt"`
+	StorageTier string          `json:"storageTier"` // "SSD-HOT" or "HDD-COLD"
 }
 
 // SearchResponse is the JSON response for /api/search (and what gets cached in RAM / SSD).

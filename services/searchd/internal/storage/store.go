@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -36,14 +37,26 @@ type Store struct {
 	seen    map[string]struct{} // fast RAM URL dedup filter
 }
 
+type OutLinkInput struct {
+	URL    string
+	Anchor string
+}
+
 type IndexedDocInput struct {
 	URL         string
 	Host        string
 	Title       string
 	MetaDesc    string
+	SiteName    string
+	Favicon     string
+	Lang        string
+	PublishedAt string
+	NoSnippet   bool
+	SchemaType  string
+	RichJSON    string
 	Headings    string
 	Body        string
-	OutLinks    []string
+	OutLinks    []OutLinkInput
 	ContentHash string
 	IsHotSeed   bool
 }
@@ -181,11 +194,34 @@ func (s *Store) initSchema() error {
 		last_queried_at INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS idx_query_stats_hits ON query_stats(hits DESC);
+
+	CREATE TABLE IF NOT EXISTS anchors (
+		to_url_hash TEXT NOT NULL,
+		from_host TEXT NOT NULL,
+		anchor_text TEXT NOT NULL,
+		PRIMARY KEY (to_url_hash, from_host)
+	) WITHOUT ROWID;
 	`
 	_, err := s.db.Exec(schema)
 	if err != nil {
 		return err
 	}
+
+	// Non-destructive online migrations for technical SEO columns on existing hot.db files
+	migrations := []string{
+		`ALTER TABLE docs ADD COLUMN site_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE docs ADD COLUMN favicon TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE docs ADD COLUMN lang TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE docs ADD COLUMN published_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE docs ADD COLUMN nosnippet INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE docs ADD COLUMN schema_type TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE docs ADD COLUMN rich_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE domains ADD COLUMN sitemap_fetched_at INTEGER NOT NULL DEFAULT 0`,
+	}
+	for _, stmt := range migrations {
+		_, _ = s.db.Exec(stmt)
+	}
+
 	// Reset any in-flight 'crawling' rows left from an abrupt shutdown
 	_, _ = s.db.Exec(`UPDATE frontier SET status = 'pending' WHERE status = 'crawling'`)
 	return nil
@@ -391,6 +427,25 @@ func (s *Store) SaveDomainRobots(host, robotsTxt string, delayMs int) {
 	)
 }
 
+func (s *Store) ShouldFetchSitemap(host string) bool {
+	var fetchedAt int64
+	err := s.db.QueryRow(`SELECT sitemap_fetched_at FROM domains WHERE host = ?`, host).Scan(&fetchedAt)
+	if err != nil {
+		return true
+	}
+	return time.Now().Unix()-fetchedAt >= 86400
+}
+
+func (s *Store) MarkSitemapFetched(host string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, _ = s.db.Exec(
+		`INSERT INTO domains (host, sitemap_fetched_at) VALUES (?, ?)
+		 ON CONFLICT(host) DO UPDATE SET sitemap_fetched_at = excluded.sitemap_fetched_at`,
+		host, time.Now().Unix(),
+	)
+}
+
 func (s *Store) SetDomainBlocked(host string, blocked bool) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {
@@ -422,10 +477,30 @@ func (s *Store) IndexDocument(in IndexedDocInput) (int64, error) {
 	urlHash := HashURL(in.URL)
 	now := time.Now().Unix()
 
+	// Pull any known inbound cross-domain anchor text pointing to this URL (SEO anchor-text signal!)
+	var anchorTexts []string
+	if aRows, err := s.db.Query(`SELECT anchor_text FROM anchors WHERE to_url_hash = ? LIMIT 12`, urlHash); err == nil {
+		for aRows.Next() {
+			var at string
+			if aRows.Scan(&at) == nil && at != "" {
+				anchorTexts = append(anchorTexts, at)
+			}
+		}
+		aRows.Close()
+	}
+
 	// Tokenize fields for BM25F
-	titleTF, _ := text.TermFrequencies(in.Title)
+	titleInput := in.Title
+	if in.SiteName != "" && !strings.Contains(strings.ToLower(in.Title), strings.ToLower(in.SiteName)) {
+		titleInput += " " + in.SiteName
+	}
+	headingsInput := in.Headings
+	if len(anchorTexts) > 0 {
+		headingsInput += " " + strings.Join(anchorTexts, " ")
+	}
+	titleTF, _ := text.TermFrequencies(titleInput)
 	urlTF, _ := text.TermFrequencies(in.Host + " " + in.URL)
-	headTF, _ := text.TermFrequencies(in.Headings)
+	headTF, _ := text.TermFrequencies(headingsInput)
 	bodyTF, bodyLen := text.TermFrequencies(in.Body)
 
 	if bodyLen == 0 && len(titleTF) == 0 {
@@ -480,6 +555,10 @@ func (s *Store) IndexDocument(in IndexedDocInput) (int64, error) {
 	}
 
 	// 1. Archive full document sequentially on Tier 3 HDD
+	rawLinkURLs := make([]string, 0, len(in.OutLinks))
+	for _, lk := range in.OutLinks {
+		rawLinkURLs = append(rawLinkURLs, lk.URL)
+	}
 	packID, offset, length, err := s.HDD.AppendDocument(&ColdDocument{
 		URL:      in.URL,
 		Host:     in.Host,
@@ -487,13 +566,20 @@ func (s *Store) IndexDocument(in IndexedDocInput) (int64, error) {
 		MetaDesc: in.MetaDesc,
 		Headings: in.Headings,
 		Body:     in.Body,
-		Links:    in.OutLinks,
+		Links:    rawLinkURLs,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("hdd append doc: %w", err)
 	}
 
-	preview := text.BuildSnippet(in.Body, in.MetaDesc, nil, 320)
+	preview := ""
+	if !in.NoSnippet {
+		preview = text.BuildSnippet(in.Body, in.MetaDesc, nil, 320)
+	}
+	noSnipInt := 0
+	if in.NoSnippet {
+		noSnipInt = 1
+	}
 
 	// 2. Upsert metadata on Tier 2 SSD
 	s.writeMu.Lock()
@@ -508,10 +594,11 @@ func (s *Store) IndexDocument(in IndexedDocInput) (int64, error) {
 
 	if err == sql.ErrNoRows {
 		res, execErr := s.db.Exec(
-			`INSERT INTO docs (url, url_hash, host, title, meta_desc, preview_text, word_count, content_hash, pagerank, hot_score, is_hot, cold_pack_id, cold_offset, cold_len, crawled_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.25, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO docs (url, url_hash, host, title, meta_desc, preview_text, word_count, content_hash, pagerank, hot_score, is_hot, cold_pack_id, cold_offset, cold_len, crawled_at, site_name, favicon, lang, published_at, nosnippet, schema_type, rich_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.25, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			in.URL, urlHash, in.Host, in.Title, in.MetaDesc, preview, bodyLen, in.ContentHash,
 			hotScore, isHot, packID, offset, length, now,
+			in.SiteName, in.Favicon, in.Lang, in.PublishedAt, noSnipInt, in.SchemaType, in.RichJSON,
 		)
 		if execErr != nil {
 			s.writeMu.Unlock()
@@ -521,10 +608,13 @@ func (s *Store) IndexDocument(in IndexedDocInput) (int64, error) {
 	} else if err == nil {
 		_, execErr := s.db.Exec(
 			`UPDATE docs SET title=?, meta_desc=?, preview_text=?, word_count=?, content_hash=?,
-			 cold_pack_id=?, cold_offset=?, cold_len=?, crawled_at=?, is_hot=MAX(is_hot, ?)
+			 cold_pack_id=?, cold_offset=?, cold_len=?, crawled_at=?, is_hot=MAX(is_hot, ?),
+			 site_name=?, favicon=?, lang=?, published_at=?, nosnippet=?, schema_type=?, rich_json=?
 			 WHERE id=?`,
 			in.Title, in.MetaDesc, preview, bodyLen, in.ContentHash,
-			packID, offset, length, now, isHot, docID,
+			packID, offset, length, now, isHot,
+			in.SiteName, in.Favicon, in.Lang, in.PublishedAt, noSnipInt, in.SchemaType, in.RichJSON,
+			docID,
 		)
 		if execErr != nil {
 			s.writeMu.Unlock()
@@ -542,20 +632,35 @@ func (s *Store) IndexDocument(in IndexedDocInput) (int64, error) {
 		in.Host,
 	)
 
-	// Record outbound links in link graph (cap 40 links per page)
+	// Record followable outbound links in link graph + cross-domain anchor text (cap 40 links per page)
 	if len(in.OutLinks) > 0 {
+		srcRoot := rank.ParseDomain(in.Host).RootDomain
 		tx, txErr := s.db.Begin()
 		if txErr == nil {
 			stmt, _ := tx.Prepare(`INSERT OR IGNORE INTO links (from_doc_id, to_url_hash) VALUES (?, ?)`)
+			anchorStmt, _ := tx.Prepare(`INSERT OR IGNORE INTO anchors (to_url_hash, from_host, anchor_text) VALUES (?, ?, ?)`)
+			limit := len(in.OutLinks)
+			if limit > 40 {
+				limit = 40
+			}
+			for _, target := range in.OutLinks[:limit] {
+				tHash := HashURL(target.URL)
+				if stmt != nil {
+					_, _ = stmt.Exec(docID, tHash)
+				}
+				if anchorStmt != nil && target.Anchor != "" {
+					if tu, err := url.Parse(target.URL); err == nil {
+						if rank.ParseDomain(tu.Hostname()).RootDomain != srcRoot {
+							_, _ = anchorStmt.Exec(tHash, in.Host, target.Anchor)
+						}
+					}
+				}
+			}
 			if stmt != nil {
-				limit := len(in.OutLinks)
-				if limit > 40 {
-					limit = 40
-				}
-				for _, target := range in.OutLinks[:limit] {
-					_, _ = stmt.Exec(docID, HashURL(target))
-				}
 				_ = stmt.Close()
+			}
+			if anchorStmt != nil {
+				_ = anchorStmt.Close()
 			}
 			_ = tx.Commit()
 		}
@@ -637,7 +742,7 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 		}, nil
 	}
 
-	cacheKey := fmt.Sprintf("v4:q=%s&p=%d&n=%d", pq.Normalized, page, perPage)
+	cacheKey := fmt.Sprintf("v5:q=%s&p=%d&n=%d", pq.Normalized, page, perPage)
 
 	// Record query popularity asynchronously for hot-topic promotion
 	go s.recordQueryHit(pq.Normalized, pq.Terms)
@@ -907,6 +1012,13 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 		coldOffset  int64
 		coldLen     int
 		crawledAt   int64
+		siteName    string
+		favicon     string
+		lang        string
+		publishedAt string
+		noSnippet   int
+		schemaType  string
+		richJSON    string
 	}
 
 	type preRanked struct {
@@ -921,10 +1033,12 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 	for _, c := range cands {
 		var m docMeta
 		err := s.db.QueryRow(
-			`SELECT id, url, host, title, meta_desc, preview_text, word_count, content_hash, pagerank, is_hot, cold_pack_id, cold_offset, cold_len, crawled_at
+			`SELECT id, url, host, title, meta_desc, preview_text, word_count, content_hash, pagerank, is_hot, cold_pack_id, cold_offset, cold_len, crawled_at,
+			        site_name, favicon, lang, published_at, nosnippet, schema_type, rich_json
 			 FROM docs WHERE id = ?`,
 			c.docID,
-		).Scan(&m.id, &m.url, &m.host, &m.title, &m.metaDesc, &m.preview, &m.wordCount, &m.contentHash, &m.pagerank, &m.isHot, &m.coldPackID, &m.coldOffset, &m.coldLen, &m.crawledAt)
+		).Scan(&m.id, &m.url, &m.host, &m.title, &m.metaDesc, &m.preview, &m.wordCount, &m.contentHash, &m.pagerank, &m.isHot, &m.coldPackID, &m.coldOffset, &m.coldLen, &m.crawledAt,
+			&m.siteName, &m.favicon, &m.lang, &m.publishedAt, &m.noSnippet, &m.schemaType, &m.richJSON)
 		if err != nil {
 			continue
 		}
@@ -965,12 +1079,22 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 		}
 
 		signalMult := rank.ComputeSignals(m.url, m.title, pq.Normalized, pq.RawTerms, pq.SiteFilter)
+		seoMult := rank.ComputeSEOBoost(m.lang, m.schemaType, m.metaDesc, pq.Normalized)
 		prBoost := 1.0 + math.Log1p(m.pagerank*2.5)*0.75
-		finalScore := c.score * prBoost * signalMult
+		finalScore := c.score * prBoost * signalMult * seoMult
 
 		tierLabel := "HDD-COLD"
 		if m.isHot == 1 {
 			tierLabel = "SSD-HOT"
+		}
+
+		snippet := ""
+		if m.noSnippet == 0 {
+			snippet = text.BuildSnippet(bodyForSnippet, m.metaDesc, pq.RawTerms, 240)
+		}
+		var richRaw json.RawMessage
+		if len(m.richJSON) > 2 {
+			richRaw = json.RawMessage(m.richJSON)
 		}
 
 		dp := rank.ParseDomain(m.host)
@@ -983,7 +1107,14 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 				URL:         m.url,
 				Host:        m.host,
 				Title:       m.title,
-				Snippet:     text.BuildSnippet(bodyForSnippet, m.metaDesc, pq.RawTerms, 240),
+				Snippet:     snippet,
+				SiteName:    m.siteName,
+				Favicon:     m.favicon,
+				Lang:        m.lang,
+				PublishedAt: m.publishedAt,
+				NoSnippet:   m.noSnippet != 0,
+				SchemaType:  m.schemaType,
+				Rich:        richRaw,
 				Score:       math.Round(finalScore*100) / 100,
 				PageRank:    math.Round(m.pagerank*1000) / 1000,
 				WordCount:   m.wordCount,
@@ -1043,8 +1174,11 @@ func (s *Store) Search(rawQuery string, page, perPage int) (*SearchResponse, err
 	}
 	pageHits := ranked[startIdx:endIdx]
 
-	// Only fall back to HDD body excerpt when a page has no meta description at all
+	// Only fall back to HDD body excerpt when a page allows snippets and has no meta description at all
 	for i := range pageHits {
+		if pageHits[i].NoSnippet {
+			continue
+		}
 		var metaDesc string
 		var packID, coldLen int
 		var coldOff int64

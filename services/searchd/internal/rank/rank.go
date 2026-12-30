@@ -329,3 +329,38 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 
 	return mult
 }
+
+// ComputeSEOBoost applies explicit technical SEO signals parsed from <html lang>,
+// Schema.org JSON-LD, and <meta name="description"> to gently reward well-structured,
+// language-matched pages without overriding core relevance.
+func ComputeSEOBoost(lang, schemaType, metaDesc, rawQuery string) float64 {
+	mult := 1.0
+	queryCyrillic := HasCyrillic(rawQuery)
+	l := strings.ToLower(strings.TrimSpace(lang))
+
+	if l != "" {
+		if queryCyrillic {
+			switch l {
+			case "uk", "ru", "be", "bg", "sr":
+				mult *= 1.20
+			case "en":
+				mult *= 0.80
+			}
+		} else {
+			switch l {
+			case "en":
+				mult *= 1.04
+			case "ru", "uk", "zh", "ja", "ko", "ar", "he", "fa", "th", "hi":
+				mult *= 0.72
+			}
+		}
+	}
+
+	if len(strings.TrimSpace(metaDesc)) >= 30 {
+		mult *= 1.03
+	}
+	if schemaType != "" {
+		mult *= 1.04
+	}
+	return mult
+}

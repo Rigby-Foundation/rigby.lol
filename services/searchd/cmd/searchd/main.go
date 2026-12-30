@@ -104,7 +104,8 @@ func main() {
 
 	mux.HandleFunc("POST /api/submit", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			URL string `json:"url"`
+			URL  string `json:"url"`
+			Type string `json:"type"` // optional: "url" or "sitemap"
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": "Invalid JSON body."})
@@ -114,16 +115,38 @@ func main() {
 		if raw != "" && !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
 			raw = "https://" + raw
 		}
+
+		isSitemap := strings.EqualFold(strings.TrimSpace(body.Type), "sitemap") || crawler.IsLikelySitemapURL(raw)
+		if isSitemap {
+			sCtx, sCancel := context.WithTimeout(r.Context(), 20*time.Second)
+			defer sCancel()
+			res, err := cr.FetchAndIngestSitemap(sCtx, raw, 350, true)
+			if err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{
+				"ok":            true,
+				"kind":          "sitemap",
+				"url":           res.SitemapURL,
+				"childSitemaps": res.ChildMaps,
+				"discovered":    res.Discovered,
+				"queued":        res.Queued,
+				"sampleUrls":    res.SampleURLs,
+			})
+			return
+		}
+
 		norm, host, ok := crawler.NormalizeURL(nil, raw)
 		if !ok || !crawler.IsSafePublicHost(host) {
-			writeJSON(w, 400, map[string]string{"error": "Enter a valid public http(s) URL."})
+			writeJSON(w, 400, map[string]string{"error": "Enter a valid public http(s) URL or XML sitemap."})
 			return
 		}
 		if err := store.ForceEnqueueURL(norm, 12.0); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "url": norm, "host": host})
+		writeJSON(w, 200, map[string]any{"ok": true, "kind": "url", "url": norm, "host": host})
 	})
 
 	mux.HandleFunc("POST /api/admin/crawler", func(w http.ResponseWriter, r *http.Request) {

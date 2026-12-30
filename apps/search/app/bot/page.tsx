@@ -28,12 +28,24 @@ export default function BotPage() {
           </div>
 
           <div className="space-y-1.5">
-            <h2 className="text-base font-semibold text-white">Politeness &amp; Respect</h2>
+            <h2 className="text-base font-semibold text-white">Politeness &amp; Crawl Directives</h2>
             <ul className="list-disc pl-5 space-y-1 text-zinc-400">
-              <li>Strictly obeys <code className="text-zinc-200">robots.txt</code> rules (<code className="text-zinc-200">Disallow</code>, <code className="text-zinc-200">Allow</code>, and <code className="text-zinc-200">Crawl-delay</code>).</li>
+              <li>Strictly obeys RFC 9309 <code className="text-zinc-200">robots.txt</code> rules (<code className="text-zinc-200">Allow</code>, <code className="text-zinc-200">Disallow</code>, <code className="text-zinc-200">*</code>/<code className="text-zinc-200">$</code> wildcards, <code className="text-zinc-200">Crawl-delay</code>, and <code className="text-zinc-200">Sitemap:</code> auto-discovery).</li>
               <li>Enforces a minimum 1.5 second delay between consecutive requests to the same host.</li>
-              <li>Honors <code className="text-zinc-200">&lt;meta name=&quot;robots&quot; content=&quot;noindex&quot;&gt;</code>.</li>
-              <li>Skips binary assets, media files, archives, and tracking query parameters.</li>
+              <li>Honors <code className="text-zinc-200">&lt;meta name=&quot;robots&quot;&gt;</code>, <code className="text-zinc-200">&lt;meta name=&quot;rigbybot&quot;&gt;</code>, and HTTP <code className="text-zinc-200">X-Robots-Tag</code> (<code className="text-zinc-200">noindex</code>, <code className="text-zinc-200">nofollow</code>, <code className="text-zinc-200">nosnippet</code>, <code className="text-zinc-200">none</code>).</li>
+              <li>Respects <code className="text-zinc-200">rel=&quot;nofollow&quot;</code>, <code className="text-zinc-200">rel=&quot;ugc&quot;</code>, and <code className="text-zinc-200">rel=&quot;sponsored&quot;</code> on outbound links.</li>
+              <li>Skips binary assets, media files, archives, and tracking query parameters (<code className="text-zinc-200">utm_*</code>, <code className="text-zinc-200">fbclid</code>, <code className="text-zinc-200">gclid</code>).</li>
+            </ul>
+          </div>
+
+          <div className="space-y-1.5">
+            <h2 className="text-base font-semibold text-white">Supported Technical SEO Standards</h2>
+            <ul className="list-disc pl-5 space-y-1 text-zinc-400">
+              <li><strong className="text-zinc-200">XML Sitemaps</strong>: <code className="text-zinc-200">&lt;urlset&gt;</code>, <code className="text-zinc-200">&lt;sitemapindex&gt;</code>, and gzipped <code className="text-zinc-200">.xml.gz</code> sitemaps (auto-discovered via <code className="text-zinc-200">robots.txt</code> or submitted on <code className="text-zinc-200">/submit</code>).</li>
+              <li><strong className="text-zinc-200">Canonical URLs</strong>: <code className="text-zinc-200">&lt;link rel=&quot;canonical&quot;&gt;</code> across same host and subdomains.</li>
+              <li><strong className="text-zinc-200">Schema.org JSON-LD</strong>: <code className="text-zinc-200">BreadcrumbList</code>, <code className="text-zinc-200">Article</code>/<code className="text-zinc-200">BlogPosting</code>, <code className="text-zinc-200">SoftwareApplication</code>, <code className="text-zinc-200">Product</code> ratings &amp; offers, <code className="text-zinc-200">FAQPage</code>, <code className="text-zinc-200">WebSite</code>, and <code className="text-zinc-200">Organization</code>.</li>
+              <li><strong className="text-zinc-200">OpenGraph &amp; Twitter Cards</strong>: <code className="text-zinc-200">og:site_name</code>, <code className="text-zinc-200">og:description</code>, <code className="text-zinc-200">twitter:description</code>, <code className="text-zinc-200">article:published_time</code>, and <code className="text-zinc-200">&lt;link rel=&quot;icon&quot;&gt;</code> favicons.</li>
+              <li><strong className="text-zinc-200">Internationalization</strong>: <code className="text-zinc-200">&lt;html lang&gt;</code> and <code className="text-zinc-200">&lt;link rel=&quot;alternate&quot; hreflang=&quot;...&quot;&gt;</code>.</li>
             </ul>
           </div>
 

@@ -2,6 +2,7 @@ package crawler
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -297,6 +298,22 @@ func (c *Crawler) getRobots(ctx context.Context, scheme, host string) (string, i
 		delayMs = 1500
 	}
 	c.store.SaveDomainRobots(host, robotsTxt, delayMs)
+
+	// Auto-discover XML sitemaps advertised in robots.txt (once per domain per 24h, async so crawling never blocks)
+	if sitemaps := ParseRobotsSitemaps(robotsTxt); len(sitemaps) > 0 && c.store.ShouldFetchSitemap(host) {
+		c.store.MarkSitemapFetched(host)
+		go func(maps []string) {
+			sCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			for i, sm := range maps {
+				if i >= 2 {
+					break
+				}
+				_, _ = c.FetchAndIngestSitemap(sCtx, sm, 120, false)
+			}
+		}(sitemaps)
+	}
+
 	return robotsTxt, delayMs, false
 }
 
@@ -357,12 +374,27 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 		return
 	}
 
+	// Honor HTTP X-Robots-Tag header (noindex, nofollow, nosnippet)
+	httpRobots := ParseXRobotsHeaders(resp.Header)
+	if httpRobots.NoIndex {
+		c.store.MarkFrontierStatus(item.URLHash, "done")
+		return
+	}
+
 	finalURL := resp.Request.URL
 	if finalURL == nil {
 		finalURL = parsedURL
 	}
 	extracted, err := ExtractHTML(io.LimitReader(resp.Body, 2*1024*1024), finalURL)
-	if err != nil || extracted.NoIndex {
+	if err != nil {
+		c.store.MarkFrontierStatus(item.URLHash, "done")
+		return
+	}
+
+	noIndex := httpRobots.NoIndex || extracted.Robots.NoIndex
+	noFollow := httpRobots.NoFollow || extracted.Robots.NoFollow
+	noSnippet := httpRobots.NoSnippet || extracted.Robots.NoSnippet
+	if noIndex {
 		c.store.MarkFrontierStatus(item.URLHash, "done")
 		return
 	}
@@ -374,9 +406,35 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 
 	finalStr := finalURL.String()
 	finalHost := strings.ToLower(finalURL.Hostname())
+	// Allow cross-subdomain rel="canonical" within the same registrable root domain (e.g. www.example.com <-> example.com)
 	if extracted.Canonical != "" {
-		if cu, err := url.Parse(extracted.Canonical); err == nil && strings.ToLower(cu.Hostname()) == finalHost {
-			finalStr = extracted.Canonical
+		if cu, err := url.Parse(extracted.Canonical); err == nil {
+			canonHost := strings.ToLower(cu.Hostname())
+			if canonHost == finalHost || rank.ParseDomain(canonHost).RootDomain == rank.ParseDomain(finalHost).RootDomain {
+				finalStr = extracted.Canonical
+				finalHost = canonHost
+			}
+		}
+	}
+
+	// Filter outbound links: respect page-level nofollow AND per-link rel="nofollow/ugc/sponsored"
+	var followLinks []storage.OutLinkInput
+	if !noFollow {
+		for _, lk := range extracted.Links {
+			if lk.NoFollow {
+				continue
+			}
+			followLinks = append(followLinks, storage.OutLinkInput{
+				URL:    lk.URL,
+				Anchor: lk.Anchor,
+			})
+		}
+	}
+
+	var richJSON string
+	if !extracted.Rich.IsEmpty() {
+		if b, err := json.Marshal(extracted.Rich); err == nil {
+			richJSON = string(b)
 		}
 	}
 
@@ -385,9 +443,16 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 		Host:        finalHost,
 		Title:       title,
 		MetaDesc:    extracted.MetaDesc,
+		SiteName:    extracted.SiteName,
+		Favicon:     extracted.Favicon,
+		Lang:        extracted.Lang,
+		PublishedAt: extracted.Rich.PublishedAt,
+		NoSnippet:   noSnippet,
+		SchemaType:  extracted.Rich.SchemaType,
+		RichJSON:    richJSON,
 		Headings:    extracted.Headings,
 		Body:        extracted.Body,
-		OutLinks:    extracted.Links,
+		OutLinks:    followLinks,
 		ContentHash: extracted.ContentHash,
 		IsHotSeed:   item.Depth <= 1,
 	})
@@ -413,14 +478,14 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 	}
 	c.recentMu.Unlock()
 
-	// Enqueue discovered links up to maxDepth AND always auto-discover the apex root homepage of every domain!
-	if item.Depth < c.maxDepth && len(extracted.Links) > 0 {
+	// Enqueue discovered followable links + hreflang alternates + apex root homepages!
+	if !noFollow && item.Depth < c.maxDepth && (len(followLinks) > 0 || len(extracted.HrefLangURLs) > 0) {
 		var sameDomain []string
 		var crossDomain []string
 		var rootHomepages []string
 		seenRoots := make(map[string]struct{})
-		for _, link := range extracted.Links {
-			if lu, err := url.Parse(link); err == nil {
+		for _, lk := range followLinks {
+			if lu, err := url.Parse(lk.URL); err == nil {
 				lh := strings.ToLower(lu.Hostname())
 				dp := rank.ParseDomain(lh)
 				if dp.RootDomain != "" {
@@ -431,11 +496,11 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 				}
 				if lh == finalHost {
 					if len(sameDomain) < 20 {
-						sameDomain = append(sameDomain, link)
+						sameDomain = append(sameDomain, lk.URL)
 					}
 				} else {
 					if len(crossDomain) < 25 {
-						crossDomain = append(crossDomain, link)
+						crossDomain = append(crossDomain, lk.URL)
 					}
 				}
 			}
@@ -446,6 +511,9 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 		}
 		if len(rootHomepages) > 0 {
 			c.store.EnqueueURLs(rootHomepages, 1, 8.5)
+		}
+		if len(extracted.HrefLangURLs) > 0 {
+			c.store.EnqueueURLs(extracted.HrefLangURLs, item.Depth+1, nextPriority*1.1)
 		}
 		c.store.EnqueueURLs(crossDomain, item.Depth+1, nextPriority*1.15)
 		c.store.EnqueueURLs(sameDomain, item.Depth+1, nextPriority*0.85)

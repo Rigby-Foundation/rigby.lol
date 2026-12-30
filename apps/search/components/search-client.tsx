@@ -9,13 +9,34 @@ import {
   Cpu,
   Database,
   ExternalLink,
+  Globe,
   HardDrive,
   Search,
+  Star,
 } from "lucide-react";
 import { Button } from "@rigby/ui/components/button";
 import { Input } from "@rigby/ui/components/input";
 import { RigbyLogo } from "@rigby/ui/components/rigby-logo";
 import { useRigbySearch } from "./search-shell";
+
+interface RichFAQItem {
+  q: string;
+  a: string;
+}
+
+interface RichSnippetMeta {
+  schemaType?: string;
+  author?: string;
+  publishedAt?: string;
+  modifiedAt?: string;
+  breadcrumbs?: string[];
+  ratingValue?: number;
+  ratingCount?: number;
+  price?: string;
+  currency?: string;
+  ogImage?: string;
+  faq?: RichFAQItem[];
+}
 
 interface SearchHit {
   id: number;
@@ -23,6 +44,13 @@ interface SearchHit {
   host: string;
   title: string;
   snippet: string;
+  siteName?: string;
+  favicon?: string;
+  lang?: string;
+  publishedAt?: string;
+  noSnippet?: boolean;
+  schemaType?: string;
+  rich?: RichSnippetMeta;
   score: number;
   pagerank: number;
   wordCount: number;
@@ -61,6 +89,42 @@ const EXAMPLE_QUERIES = [
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function ResultFavicon({ src, host }: { src?: string; host: string }) {
+  const [failed, setFailed] = React.useState(false);
+  if (!src || failed) {
+    return (
+      <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-white/[0.06] text-zinc-500 shrink-0">
+        <Globe className="h-2.5 w-2.5" />
+      </span>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      width={16}
+      height={16}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="h-4 w-4 rounded-sm object-contain shrink-0 bg-white/[0.04]"
+      title={host}
+    />
+  );
+}
+
+function formatPublishedDate(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso + "T00:00:00Z");
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
 }
 
 function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
@@ -307,46 +371,108 @@ export function SearchClient() {
 
       {data && !loading && data.results.length > 0 && (
         <div className="max-w-3xl space-y-5">
-          {data.results.map((hit) => (
-            <article key={hit.id} className="group space-y-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-                <button
-                  type="button"
-                  onClick={() => submitQuery(`site:${hit.host} ${urlQuery.replace(/\bsite:\S+/gi, "").trim()}`, 1)}
-                  className="font-mono text-zinc-400 hover:text-white cursor-pointer"
-                  title={`Filter results to ${hit.host}`}
-                >
-                  {hit.host}
-                </button>
-                <span>·</span>
-                <span className="truncate max-w-md font-mono text-[11px] text-zinc-600">
-                  {hit.url.replace(/^https?:\/\//, "")}
-                </span>
-              </div>
+          {data.results.map((hit) => {
+            const rich = hit.rich;
+            const dateLabel = formatPublishedDate(hit.publishedAt || rich?.publishedAt);
+            const hasBreadcrumbs = Boolean(rich?.breadcrumbs && rich.breadcrumbs.length > 0);
+            const hasRating = Boolean(rich?.ratingValue && rich.ratingValue > 0);
+            const priceLabel = rich?.price
+              ? rich.price === "Free"
+                ? "Free"
+                : rich.currency
+                  ? `${rich.price} ${rich.currency}`
+                  : rich.price
+              : "";
 
-              <h2 className="text-base sm:text-lg font-medium leading-snug">
-                <a
-                  href={hit.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-white hover:text-[#FF5A1F] transition-colors inline-flex items-center gap-1.5"
-                >
-                  <span>{hit.title}</span>
-                  <ExternalLink className="h-3.5 w-3.5 opacity-0 group-hover:opacity-60 shrink-0 transition-opacity" />
-                </a>
-              </h2>
+            return (
+              <article key={hit.id} className="group space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                  <ResultFavicon src={hit.favicon} host={hit.host} />
+                  <button
+                    type="button"
+                    onClick={() => submitQuery(`site:${hit.host} ${urlQuery.replace(/\bsite:\S+/gi, "").trim()}`, 1)}
+                    className="font-medium text-zinc-300 hover:text-white cursor-pointer"
+                    title={`Filter results to ${hit.host}`}
+                  >
+                    {hit.siteName || hit.host}
+                  </button>
+                  <span className="text-zinc-700">·</span>
+                  <span className="truncate max-w-md font-mono text-[11px] text-zinc-500">
+                    {hasBreadcrumbs
+                      ? `${hit.host} › ${rich!.breadcrumbs!.join(" › ")}`
+                      : hit.url.replace(/^https?:\/\//, "")}
+                  </span>
+                </div>
 
-              <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-                <HighlightedText text={hit.snippet} terms={data.highlight || []} />
-              </p>
+                <h2 className="text-base sm:text-lg font-medium leading-snug">
+                  <a
+                    href={hit.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-white hover:text-[#FF5A1F] transition-colors inline-flex items-center gap-1.5"
+                  >
+                    <span>{hit.title}</span>
+                    <ExternalLink className="h-3.5 w-3.5 opacity-0 group-hover:opacity-60 shrink-0 transition-opacity" />
+                  </a>
+                </h2>
 
-              <div className="flex items-center gap-3 pt-0.5 font-mono text-[11px] text-zinc-600">
-                <span>score {hit.score.toFixed(2)}</span>
-                <span>PR {hit.pagerank.toFixed(2)}</span>
-                <span>{hit.wordCount} words</span>
-              </div>
-            </article>
-          ))}
+                {!hit.noSnippet && hit.snippet && (
+                  <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+                    {dateLabel && (
+                      <span className="text-zinc-500 mr-1.5">{dateLabel} —</span>
+                    )}
+                    <HighlightedText text={hit.snippet} terms={data.highlight || []} />
+                  </p>
+                )}
+
+                {/* Rich Schema.org metadata strip (author, rating, price, FAQ) */}
+                {(rich?.author || hasRating || priceLabel) && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400 pt-0.5">
+                    {hasRating && (
+                      <span className="inline-flex items-center gap-1 text-amber-400">
+                        <Star className="h-3 w-3 fill-amber-400" />
+                        <span className="font-mono">{rich!.ratingValue!.toFixed(1)}</span>
+                        {rich!.ratingCount ? (
+                          <span className="text-zinc-500">
+                            ({rich!.ratingCount.toLocaleString()})
+                          </span>
+                        ) : null}
+                      </span>
+                    )}
+                    {priceLabel && (
+                      <span className="font-mono text-emerald-400/90">{priceLabel}</span>
+                    )}
+                    {rich?.author && (
+                      <span className="text-zinc-500">by {rich.author}</span>
+                    )}
+                  </div>
+                )}
+
+                {rich?.faq && rich.faq.length > 0 && (
+                  <div className="pt-1 space-y-1 max-w-2xl">
+                    {rich.faq.slice(0, 2).map((item, idx) => (
+                      <details
+                        key={idx}
+                        className="rounded-lg border border-white/[0.07] bg-[#0c0c0f] px-3 py-1.5 text-xs"
+                      >
+                        <summary className="cursor-pointer text-zinc-300 hover:text-white font-medium">
+                          {item.q}
+                        </summary>
+                        <p className="mt-1 text-zinc-400 leading-relaxed">{item.a}</p>
+                      </details>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 pt-0.5 font-mono text-[11px] text-zinc-600">
+                  <span>score {hit.score.toFixed(2)}</span>
+                  <span>PR {hit.pagerank.toFixed(2)}</span>
+                  <span>{hit.wordCount} words</span>
+                  {hit.lang && <span className="uppercase">{hit.lang}</span>}
+                </div>
+              </article>
+            );
+          })}
 
           {/* Pagination */}
           {totalPages > 1 && (
