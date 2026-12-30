@@ -1,0 +1,30 @@
+# Dependencies
+node_modules
+
+# Build outputs
+.next
+.turbo
+out
+dist
+*.tsbuildinfo
+next-env.d.ts
+
+# Copied runtime WASM assets (regenerated during `bun run build`)
+apps/chess/public/stockfish
+
+# Local databases & runtime data
+data
+*.db
+*.sqlite*
+
+# Environment & host-specific production overrides
+.env
+.env.*
+!.env.example
+!**/.env.example
+docker-compose.prod.yml
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log

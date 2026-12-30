@@ -1,0 +1,35 @@
+{
+  "name": "rigby-monorepo",
+  "description": "Open-source web platform monorepo for Rigby Foundation (rigby.lol, drop, mail, chess, maps).",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "author": "Rigby Foundation",
+  "homepage": "https://rigby.lol",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Rigby-Foundation/rigby.lol.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Rigby-Foundation/rigby.lol/issues",
+    "email": "support@rigbyhost.com"
+  },
+  "packageManager": "bun@1.3.13",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "dev:www": "turbo run dev --filter=@rigby/www",
+    "dev:drop": "turbo run dev --filter=@rigby/drop",
+    "dev:mail": "turbo run dev --filter=@rigby/mail",
+    "dev:chess": "turbo run dev --filter=@rigby/chess",
+    "dev:map": "turbo run dev --filter=@rigby/maps"
+  },
+  "devDependencies": {
+    "turbo": "^2.7.4",
+    "typescript": "^5.8.3"
+  }
+}

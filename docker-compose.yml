@@ -1,0 +1,89 @@
+services:
+  rigby-www:
+    build:
+      context: .
+      dockerfile: apps/www/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${WWW_PORT:-3000}:3000"
+
+  rigby-drop:
+    build:
+      context: .
+      dockerfile: apps/drop/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${DROP_PORT:-3001}:3000"
+      - "${DROP_WS_PORT:-8092}:8092"
+    environment:
+      - PORT=3000
+      - WS_PORT=8092
+      - DATA_DIR=/data
+      - MAX_UPLOAD_BYTES=${DROP_MAX_UPLOAD_BYTES:-104857600}
+      - MAX_TOTAL_STORAGE_BYTES=${DROP_MAX_TOTAL_STORAGE_BYTES:-5368709120}
+    volumes:
+      - drop_data:/data
+
+  rigby-mail:
+    build:
+      context: .
+      dockerfile: apps/mail/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${MAIL_PORT:-3002}:3000"
+    environment:
+      - PORT=3000
+      - DATA_DIR=/data
+      - ALIAS_DOMAIN=${MAIL_ALIAS_DOMAIN:-example.com}
+      - SMTP_HOST=${SMTP_HOST:-localhost}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_FROM=${SMTP_FROM:-noreply@example.com}
+    volumes:
+      - mail_data:/data
+
+  rigby-chess-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${CHESS_DB_USER:-rigby}
+      - POSTGRES_PASSWORD=${CHESS_DB_PASSWORD:-change_me_in_env}
+      - POSTGRES_DB=${CHESS_DB_NAME:-rigby_chess}
+    volumes:
+      - chess_pgdata:/var/lib/postgresql/data
+
+  rigby-chess:
+    build:
+      context: .
+      dockerfile: apps/chess/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - rigby-chess-postgres
+    ports:
+      - "${CHESS_PORT:-3003}:3000"
+      - "${CHESS_WS_PORT:-8093}:8093"
+    environment:
+      - PORT=3000
+      - WS_PORT=8093
+      - DATABASE_URL=postgresql://${CHESS_DB_USER:-rigby}:${CHESS_DB_PASSWORD:-change_me_in_env}@rigby-chess-postgres:5432/${CHESS_DB_NAME:-rigby_chess}
+      - SESSION_SECRET=${CHESS_SESSION_SECRET:-change_me_to_a_long_random_hex_string}
+      - WEBAUTHN_RP_ID=${CHESS_WEBAUTHN_RP_ID:-localhost}
+      - WEBAUTHN_ORIGIN=${CHESS_WEBAUTHN_ORIGIN:-http://localhost:3003}
+
+  rigby-maps:
+    build:
+      context: .
+      dockerfile: apps/map/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${MAPS_PORT:-3004}:3000"
+    environment:
+      - PORT=3000
+      - MAPTILER_KEY=${MAPTILER_KEY:-}
+      - MAPTILER_REFERER=${MAPTILER_REFERER:-http://localhost:3004/}
+
+volumes:
+  drop_data:
+  mail_data:
+  chess_pgdata:
