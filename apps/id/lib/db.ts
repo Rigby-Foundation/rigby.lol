@@ -80,6 +80,16 @@ const FIRST_PARTY_CLIENTS = [
       "http://localhost:3004/api/auth/rigby/callback",
     ],
   },
+  {
+    client_id: "rigby-search",
+    name: "RigbySearch",
+    description: "Independent from-scratch web search engine with 3-tier RAM/SSD/HDD storage.",
+    homepage_url: "https://search.rigby.lol",
+    redirect_uris: [
+      "https://search.rigby.lol/api/auth/rigby/callback",
+      "http://localhost:3006/api/auth/rigby/callback",
+    ],
+  },
 ];
 
 async function initSchema(pool: Pool): Promise<void> {

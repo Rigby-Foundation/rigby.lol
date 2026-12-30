@@ -9,6 +9,7 @@ import {
   Globe,
   Mail,
   Map as MapIcon,
+  Search,
   Server,
   Shield,
   ShieldCheck,
@@ -45,6 +46,9 @@ const DICT: Record<Lang, Record<string, string>> = {
     id_desc:
       "Unified OpenID Connect (OIDC) & OAuth 2.0 identity provider for the Rigby ecosystem with Passkeys, TOTP 2FA, and a developer app portal.",
     open_id: "Open RigbyID ↗",
+    search_desc:
+      "Independent from-scratch web search engine with its own polite crawler, BM25F + PageRank index, and 3-tier RAM/SSD/HDD storage.",
+    open_search: "Open Search ↗",
     drop_desc:
       "Zero-knowledge encrypted text and temporary file drops (AES-256-GCM in browser) plus instant WebRTC P2P transfers.",
     chess_desc:
@@ -118,6 +122,9 @@ const DICT: Record<Lang, Record<string, string>> = {
     id_desc:
       "Единый OpenID Connect (OIDC) и OAuth 2.0 провайдер аккаунтов экосистемы Rigby с Passkeys, 2FA и порталом разработчиков.",
     open_id: "Открыть RigbyID ↗",
+    search_desc:
+      "Независимый веб-поисковик с нуля: собственный краулер, индекс BM25F + PageRank и 3-уровневое хранилище RAM / SSD / HDD.",
+    open_search: "Открыть Поиск ↗",
     drop_desc:
       "Шифрованный обмен текстом и временными файлами (AES-256-GCM в браузере) плюс мгновенная P2P-передача через WebRTC.",
     chess_desc:
@@ -215,6 +222,14 @@ export function HomeClient() {
       title: "RigbyID",
       desc: t.id_desc,
       cta: t.open_id,
+    },
+    {
+      href: "https://search.rigby.lol",
+      icon: Search,
+      tag: "search.rigby.lol",
+      title: "RigbySearch",
+      desc: t.search_desc,
+      cta: t.open_search,
     },
     {
       href: "https://github.com/Rigby-Foundation/Kage",
@@ -556,6 +571,11 @@ export function HomeClient() {
                 <li>
                   <a href="https://id.rigby.lol" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
                     RigbyID
+                  </a>
+                </li>
+                <li>
+                  <a href="https://search.rigby.lol" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
+                    RigbySearch
                   </a>
                 </li>
                 <li>

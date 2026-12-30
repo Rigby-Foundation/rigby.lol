@@ -15,6 +15,7 @@ import {
   Laptop,
   Mail,
   Map as MapIcon,
+  Search,
   Shield,
   ShieldCheck,
   Trash2,
@@ -56,6 +57,7 @@ interface AuditRow {
 }
 
 const ECOSYSTEM_APPS = [
+  { name: "Rigby Search", href: "https://search.rigby.lol", icon: Search, desc: "Independent web search engine" },
   { name: "Rigby Chess", href: "https://chess.rigby.lol", icon: Crown, desc: "Live chess, bots, puzzles & review" },
   { name: "Rigby Mail", href: "https://mail.rigby.lol", icon: Mail, desc: "Private @rigby.lol aliases" },
   { name: "Rigby Drop", href: "https://drop.rigby.lol", icon: Upload, desc: "Zero-knowledge encrypted drops & P2P" },

@@ -8,6 +8,7 @@ Open-source web platform monorepo for **Rigby Foundation** — built with **Bun*
 Live production deployments:
 - **Portal**: https://rigby.lol
 - **RigbyID**: https://id.rigby.lol
+- **RigbySearch**: https://search.rigby.lol
 - **Rigby Drop**: https://drop.rigby.lol
 - **Rigby Mail**: https://mail.rigby.lol
 - **Rigby Chess**: https://chess.rigby.lol
@@ -22,6 +23,8 @@ Live production deployments:
 | `packages/ui` | `@rigby/ui` | Shared monochrome Rigby design system, Tailwind v4 tokens, logo, header/footer shells, contacts cards, and shadcn/ui primitives. |
 | `packages/auth` | `@rigby/auth` | Reusable OpenID Connect (OIDC) + OAuth 2.0 PKCE (`S256`) + RS256 JWKS verification SDK for RigbyID clients. |
 | `apps/id` | `@rigby/id` | **RigbyID** — OpenID Connect & OAuth 2.0 identity provider backed by PostgreSQL with RS256 JWKS, WebAuthn Passkeys, TOTP 2FA, session/consent management, and a Developer OAuth2 App Portal (`id.rigby.lol`). |
+| `services/searchd` | Go daemon | **RigbySearch Engine** — From-scratch web search engine with polite `RigbyBot/1.0` crawler, BM25F inverted index, iterative PageRank, and 3-tier storage (L1 RAM cache → L2 SSD hot index & warm cache → L3 HDD cold doc packs & 256-shard index). |
+| `apps/search` | `@rigby/search` | **RigbySearch UI** — Monochrome search frontend, live 3-tier telemetry `/stats`, `/submit`, `/bot`, and RigbyID `/admin` (`search.rigby.lol`). |
 | `apps/www` | `@rigby/www` | Brand landing page, project directory, brand assets, and `/contacts` (`rigby.lol`). |
 | `apps/drop` | `@rigby/drop` | Zero-knowledge browser-encrypted (`AES-256-GCM`) text & temporary file drops (SQLite metadata + local blob store) plus instant WebRTC P2P file streaming (`drop.rigby.lol`). |
 | `apps/mail` | `@rigby/mail` | Passwordless 6-digit SMTP code dashboard for managing Postfix forwarding aliases (`mail.rigby.lol`). |

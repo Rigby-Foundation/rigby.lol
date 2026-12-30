@@ -1,0 +1,441 @@
+package crawler
+
+import (
+	"context"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Rigby-Foundation/rigby.lol/services/searchd/internal/storage"
+)
+
+const UserAgent = "RigbyBot/1.0 (+https://search.rigby.lol/bot)"
+
+// High-signal starter seeds so the search engine becomes genuinely useful within minutes of booting.
+var StarterSeeds = []string{
+	// Rigby Ecosystem
+	"https://rigby.lol/",
+	"https://id.rigby.lol/",
+	"https://chess.rigby.lol/",
+	"https://drop.rigby.lol/",
+	"https://mail.rigby.lol/",
+	"https://maps.rigby.lol/",
+	"https://rigbyhost.com/",
+	"https://github.com/Rigby-Foundation",
+
+	// Knowledge & Reference
+	"https://en.wikipedia.org/wiki/Main_Page",
+	"https://en.wikipedia.org/wiki/Computer_science",
+	"https://en.wikipedia.org/wiki/Linux",
+	"https://en.wikipedia.org/wiki/Chess",
+	"https://en.wikipedia.org/wiki/Ukraine",
+	"https://en.wikipedia.org/wiki/Cryptography",
+	"https://en.wikipedia.org/wiki/Operating_system",
+	"https://en.wikipedia.org/wiki/Search_engine",
+	"https://uk.wikipedia.org/wiki/%D0%93%D0%BE%D0%BB%D0%BE%D0%B2%D0%BD%D0%B0_%D1%81%D1%82%D0%BE%D1%80%D1%96%D0%BD%D0%BA%D0%B0",
+
+	// Developer Docs & Open Web
+	"https://developer.mozilla.org/en-US/docs/Web",
+	"https://wiki.archlinux.org/title/Main_page",
+	"https://go.dev/doc/",
+	"https://doc.rust-lang.org/book/",
+	"https://ziglang.org/documentation/master/",
+	"https://docs.python.org/3/",
+	"https://nodejs.org/en/learn/getting-started/introduction-to-nodejs",
+	"https://bun.sh/docs",
+	"https://nextjs.org/docs",
+	"https://www.postgresql.org/docs/current/",
+	"https://sqlite.org/docs.html",
+	"https://www.kernel.org/doc/html/latest/",
+	"https://caddyserver.com/docs/",
+	"https://tailscale.com/kb",
+	"https://www.rfc-editor.org/",
+
+	// Tech Communities, Security & Indie Web
+	"https://news.ycombinator.com/",
+	"https://lobste.rs/",
+	"https://lwn.net/",
+	"https://www.gnu.org/licenses/agpl-3.0.en.html",
+	"https://www.fsf.org/",
+	"https://www.eff.org/",
+	"https://owasp.org/www-project-top-ten/",
+	"https://arxiv.org/list/cs/recent",
+	"https://www.chessprogramming.org/Main_Page",
+	"https://stockfishchess.org/",
+	"https://leafletjs.com/reference.html",
+	"https://www.openstreetmap.org/about",
+	"https://www.bbc.com/news",
+	"https://www.reuters.com/",
+	"https://www.ukrinform.net/",
+}
+
+type RecentCrawl struct {
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	Host      string `json:"host"`
+	Words     int    `json:"words"`
+	CrawledAt int64  `json:"crawledAt"`
+}
+
+type Crawler struct {
+	store      *storage.Store
+	httpClient *http.Client
+	workers    int
+	maxDepth   int
+
+	paused     atomic.Bool
+	activeJobs atomic.Int32
+	fetched    atomic.Int64
+	indexed    atomic.Int64
+	errors     atomic.Int64
+	startedAt  time.Time
+
+	hostMu     sync.Mutex
+	hostNextAt map[string]time.Time
+
+	recentMu sync.RWMutex
+	recent   []RecentCrawl
+}
+
+func New(store *storage.Store, workers int) *Crawler {
+	if workers < 1 {
+		workers = 8
+	}
+	if workers > 32 {
+		workers = 32
+	}
+	return &Crawler{
+		store: store,
+		httpClient: &http.Client{
+			Timeout: 12 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		},
+		workers:    workers,
+		maxDepth:   4,
+		startedAt:  time.Now(),
+		hostNextAt: make(map[string]time.Time),
+	}
+}
+
+func (c *Crawler) SeedStarterURLs() int {
+	var normalized []string
+	for _, raw := range StarterSeeds {
+		if norm, _, ok := NormalizeURL(nil, raw); ok {
+			normalized = append(normalized, norm)
+		}
+	}
+	return c.store.EnqueueURLs(normalized, 0, 10.0)
+}
+
+func (c *Crawler) Start(ctx context.Context) {
+	// Seed frontier if empty
+	st := c.store.Stats()
+	if st.IndexedDocs == 0 && st.FrontierPending == 0 {
+		added := c.SeedStarterURLs()
+		log.Printf("[crawler] seeded %d starter URLs into frontier", added)
+	}
+
+	// Periodic PageRank + Hot Tier promotion worker
+	go func() {
+		ticker := time.NewTicker(4 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if n, err := c.store.RecomputePageRankAndHotTier(); err == nil && n > 0 {
+					log.Printf("[tier-mgr] recomputed PageRank & SSD hot tier across %d docs", n)
+				}
+			}
+		}
+	}()
+
+	// Work dispatcher + worker pool
+	jobs := make(chan storage.FrontierItem, c.workers*2)
+	for i := 0; i < c.workers; i++ {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case item := <-jobs:
+					c.activeJobs.Add(1)
+					c.processItem(ctx, item)
+					c.activeJobs.Add(-1)
+				}
+			}
+		}()
+	}
+
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			if c.paused.Load() {
+				time.Sleep(1 * time.Second)
+				continue
+			}
+			batch := c.store.PopFrontierBatch(c.workers * 2)
+			if len(batch) == 0 {
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			for _, it := range batch {
+				select {
+				case <-ctx.Done():
+					return
+				case jobs <- it:
+				}
+			}
+			time.Sleep(350 * time.Millisecond)
+		}
+	}()
+}
+
+func (c *Crawler) waitPoliteness(ctx context.Context, host string, delayMs int) bool {
+	if delayMs < 1000 {
+		delayMs = 1000
+	}
+	c.hostMu.Lock()
+	nextAt := c.hostNextAt[host]
+	now := time.Now()
+	var wait time.Duration
+	if nextAt.After(now) {
+		wait = nextAt.Sub(now)
+		c.hostNextAt[host] = nextAt.Add(time.Duration(delayMs) * time.Millisecond)
+	} else {
+		c.hostNextAt[host] = now.Add(time.Duration(delayMs) * time.Millisecond)
+	}
+	c.hostMu.Unlock()
+
+	if wait > 0 {
+		if wait > 8*time.Second {
+			wait = 8 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+		}
+	}
+	return true
+}
+
+func (c *Crawler) getRobots(ctx context.Context, scheme, host string) (string, int, bool) {
+	robotsTxt, delayMs, fetchedAt, blocked := c.store.GetDomainRobots(host)
+	if blocked {
+		return "", delayMs, true
+	}
+	// Refresh robots.txt every 24h
+	if fetchedAt > 0 && time.Now().Unix()-fetchedAt < 86400 {
+		return robotsTxt, delayMs, false
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+host+"/robots.txt", nil)
+	if err != nil {
+		c.store.SaveDomainRobots(host, "", 1500)
+		return "", 1500, false
+	}
+	req.Header.Set("User-Agent", UserAgent)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		c.store.SaveDomainRobots(host, "", 1500)
+		return "", 1500, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 200 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+		robotsTxt = string(b)
+		_, parsedDelay := ParseRobotsRules(robotsTxt, "/")
+		delayMs = parsedDelay
+	} else {
+		robotsTxt = ""
+		delayMs = 1500
+	}
+	c.store.SaveDomainRobots(host, robotsTxt, delayMs)
+	return robotsTxt, delayMs, false
+}
+
+func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
+	parsedURL, err := url.Parse(item.URL)
+	if err != nil || !IsSafePublicHost(item.Host) {
+		c.store.MarkFrontierStatus(item.URLHash, "error")
+		return
+	}
+
+	robotsTxt, delayMs, blocked := c.getRobots(ctx, parsedURL.Scheme, item.Host)
+	if blocked {
+		c.store.MarkFrontierStatus(item.URLHash, "blocked")
+		return
+	}
+	allowed, ruleDelay := ParseRobotsRules(robotsTxt, parsedURL.Path)
+	if !allowed {
+		c.store.MarkFrontierStatus(item.URLHash, "disallowed")
+		return
+	}
+	if ruleDelay > delayMs {
+		delayMs = ruleDelay
+	}
+
+	if !c.waitPoliteness(ctx, item.Host, delayMs) {
+		c.store.MarkFrontierStatus(item.URLHash, "pending")
+		return
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, item.URL, nil)
+	if err != nil {
+		c.store.MarkFrontierStatus(item.URLHash, "error")
+		c.errors.Add(1)
+		return
+	}
+	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9,uk;q=0.7,ru;q=0.6")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		c.store.MarkFrontierStatus(item.URLHash, "error")
+		c.errors.Add(1)
+		return
+	}
+	defer resp.Body.Close()
+	c.fetched.Add(1)
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		c.store.MarkFrontierStatus(item.URLHash, "error")
+		c.errors.Add(1)
+		return
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if ct != "" && !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml") {
+		c.store.MarkFrontierStatus(item.URLHash, "done")
+		return
+	}
+
+	finalURL := resp.Request.URL
+	if finalURL == nil {
+		finalURL = parsedURL
+	}
+	extracted, err := ExtractHTML(io.LimitReader(resp.Body, 2*1024*1024), finalURL)
+	if err != nil || extracted.NoIndex {
+		c.store.MarkFrontierStatus(item.URLHash, "done")
+		return
+	}
+
+	title := extracted.Title
+	if title == "" {
+		title = item.Host
+	}
+
+	finalStr := finalURL.String()
+	finalHost := strings.ToLower(finalURL.Hostname())
+	if extracted.Canonical != "" {
+		if cu, err := url.Parse(extracted.Canonical); err == nil && strings.ToLower(cu.Hostname()) == finalHost {
+			finalStr = extracted.Canonical
+		}
+	}
+
+	_, err = c.store.IndexDocument(storage.IndexedDocInput{
+		URL:         finalStr,
+		Host:        finalHost,
+		Title:       title,
+		MetaDesc:    extracted.MetaDesc,
+		Headings:    extracted.Headings,
+		Body:        extracted.Body,
+		OutLinks:    extracted.Links,
+		ContentHash: extracted.ContentHash,
+		IsHotSeed:   item.Depth <= 1,
+	})
+	if err != nil {
+		c.store.MarkFrontierStatus(item.URLHash, "error")
+		c.errors.Add(1)
+		return
+	}
+
+	c.store.MarkFrontierStatus(item.URLHash, "done")
+	c.indexed.Add(1)
+
+	c.recentMu.Lock()
+	c.recent = append([]RecentCrawl{{
+		URL:       finalStr,
+		Title:     title,
+		Host:      finalHost,
+		Words:     len(strings.Fields(extracted.Body)),
+		CrawledAt: time.Now().Unix(),
+	}}, c.recent...)
+	if len(c.recent) > 25 {
+		c.recent = c.recent[:25]
+	}
+	c.recentMu.Unlock()
+
+	// Enqueue discovered links up to maxDepth (giving cross-domain links slightly higher priority for web breadth!)
+	if item.Depth < c.maxDepth && len(extracted.Links) > 0 {
+		var sameDomain []string
+		var crossDomain []string
+		for _, link := range extracted.Links {
+			if lu, err := url.Parse(link); err == nil {
+				if strings.ToLower(lu.Hostname()) == finalHost {
+					if len(sameDomain) < 20 {
+						sameDomain = append(sameDomain, link)
+					}
+				} else {
+					if len(crossDomain) < 25 {
+						crossDomain = append(crossDomain, link)
+					}
+				}
+			}
+		}
+		nextPriority := item.Priority * 0.72
+		if nextPriority < 0.2 {
+			nextPriority = 0.2
+		}
+		c.store.EnqueueURLs(crossDomain, item.Depth+1, nextPriority*1.15)
+		c.store.EnqueueURLs(sameDomain, item.Depth+1, nextPriority*0.85)
+	}
+}
+
+func (c *Crawler) SetPaused(p bool) { c.paused.Store(p) }
+func (c *Crawler) IsPaused() bool   { return c.paused.Load() }
+
+type CrawlerStatus struct {
+	Paused        bool          `json:"paused"`
+	Workers       int           `json:"workers"`
+	ActiveWorkers int32         `json:"activeWorkers"`
+	Fetched       int64         `json:"fetched"`
+	Indexed       int64         `json:"indexed"`
+	Errors        int64         `json:"errors"`
+	UptimeSec     int64         `json:"uptimeSec"`
+	Recent        []RecentCrawl `json:"recent"`
+}
+
+func (c *Crawler) Status() CrawlerStatus {
+	c.recentMu.RLock()
+	rec := make([]RecentCrawl, len(c.recent))
+	copy(rec, c.recent)
+	c.recentMu.RUnlock()
+	return CrawlerStatus{
+		Paused:        c.paused.Load(),
+		Workers:       c.workers,
+		ActiveWorkers: c.activeJobs.Load(),
+		Fetched:       c.fetched.Load(),
+		Indexed:       c.indexed.Load(),
+		Errors:        c.errors.Load(),
+		UptimeSec:     int64(time.Since(c.startedAt).Seconds()),
+		Recent:        rec,
+	}
+}

@@ -12,6 +12,7 @@ COPY apps/mail/package.json apps/mail/
 COPY apps/chess/package.json apps/chess/
 COPY apps/map/package.json apps/map/
 COPY apps/id/package.json apps/id/
+COPY apps/search/package.json apps/search/
 
 RUN bun install
 
