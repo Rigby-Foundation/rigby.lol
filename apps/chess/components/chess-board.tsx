@@ -159,10 +159,15 @@ export function ChessBoard({
     from: Square;
     color: Color;
     type: PieceSymbol;
-    x: number;
-    y: number;
+    startX: number;
+    startY: number;
+    relX: number;
+    relY: number;
     moved: boolean;
+    pointerId: number;
   } | null>(null);
+  const dragRef = React.useRef<typeof dragState>(null);
+  dragRef.current = dragState;
 
   // Smooth piece sliding animation state (triggered whenever fen+lastMove updates without a local drag-drop)
   const [slideAnim, setSlideAnim] = React.useState<{
@@ -307,33 +312,67 @@ export function ChessBoard({
     ]
   );
 
+  const flippedRef = React.useRef(flipped);
+  flippedRef.current = flipped;
+  const attemptMoveRef = React.useRef(attemptMoveOrPremove);
+  attemptMoveRef.current = attemptMoveOrPremove;
+
+  const isDraggingActive = Boolean(dragState);
+
+  // Attach window pointer listeners ONCE per drag gesture (never re-bound per frame!)
   React.useEffect(() => {
-    if (!dragState) return;
+    if (!isDraggingActive) return;
+
     const onPointerMove = (e: PointerEvent) => {
-      setDragState((prev) =>
-        prev ? { ...prev, x: e.clientX, y: e.clientY, moved: true } : null
-      );
-    };
-    const onPointerUp = (e: PointerEvent) => {
+      const cur = dragRef.current;
+      if (!cur || e.pointerId !== cur.pointerId) return;
       const rect = boardRef.current?.getBoundingClientRect();
-      if (rect && dragState.moved) {
-        const targetSq = pointToSquare(e.clientX, e.clientY, rect, flipped);
-        if (targetSq && targetSq !== dragState.from) {
-          attemptMoveOrPremove(dragState.from, targetSq, true);
+      if (!rect) return;
+      const dist = Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY);
+      const moved = cur.moved || dist >= 6;
+      const next = {
+        ...cur,
+        relX: e.clientX - rect.left,
+        relY: e.clientY - rect.top,
+        moved,
+      };
+      dragRef.current = next;
+      setDragState(next);
+    };
+
+    const finishDrag = (e: PointerEvent, cancelled: boolean) => {
+      const cur = dragRef.current;
+      if (!cur || e.pointerId !== cur.pointerId) return;
+      if (!cancelled && cur.moved) {
+        const rect = boardRef.current?.getBoundingClientRect();
+        if (rect) {
+          const targetSq = pointToSquare(e.clientX, e.clientY, rect, flippedRef.current);
+          if (targetSq && targetSq !== cur.from) {
+            attemptMoveRef.current(cur.from, targetSq, true);
+          }
         }
       }
+      dragRef.current = null;
       setDragState(null);
     };
-    window.addEventListener("pointermove", onPointerMove);
+
+    const onPointerUp = (e: PointerEvent) => finishDrag(e, false);
+    const onPointerCancel = (e: PointerEvent) => finishDrag(e, true);
+
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
     };
-  }, [dragState, flipped, attemptMoveOrPremove]);
+  }, [isDraggingActive]);
 
   const handleSquarePointerDown = (e: React.PointerEvent, sq: Square) => {
-    if (!interactive || e.button !== 0) return;
+    if (!interactive) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (!e.isPrimary) return;
 
     if (selected && legalTargets.has(sq)) {
       attemptMoveOrPremove(selected, sq, false);
@@ -343,15 +382,22 @@ export function ChessBoard({
     const clicked = chess.get(sq);
     const selectableColor = playerColor || turn;
     if (clicked && clicked.color === selectableColor && (isMyTurn || canPremoveNow)) {
+      // Tap same already-selected square to deselect on release if not dragged? Keep selected so drag or tap-target both work seamlessly!
       setSelected(sq);
-      setDragState({
+      const rect = boardRef.current?.getBoundingClientRect();
+      const next = {
         from: sq,
         color: clicked.color,
         type: clicked.type,
-        x: e.clientX,
-        y: e.clientY,
+        startX: e.clientX,
+        startY: e.clientY,
+        relX: rect ? e.clientX - rect.left : 0,
+        relY: rect ? e.clientY - rect.top : 0,
         moved: false,
-      });
+        pointerId: e.pointerId,
+      };
+      dragRef.current = next;
+      setDragState(next);
     } else {
       setSelected(null);
       if (premove && onPremoveChange) onPremoveChange(null);
@@ -373,9 +419,9 @@ export function ChessBoard({
           onPremoveChange(null);
         }
       }}
-      className="relative w-full aspect-square select-none touch-none rounded-xl overflow-hidden border border-white/[0.1] shadow-2xl"
+      className="relative w-full aspect-square select-none touch-none rounded-xl border border-white/[0.1] shadow-2xl"
     >
-      <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
+      <div className="grid grid-cols-8 grid-rows-8 w-full h-full rounded-xl overflow-hidden">
         {orderedRanks.map((rank, rIdx) =>
           orderedFiles.map((file, fIdx) => {
             const sq = `${file}${rank}` as Square;
@@ -415,7 +461,7 @@ export function ChessBoard({
                 key={sq}
                 onPointerDown={(e) => handleSquarePointerDown(e, sq)}
                 style={{ backgroundColor: isLight ? palette.light : palette.dark }}
-                className={`relative flex items-center justify-center ${
+                className={`relative flex items-center justify-center touch-none select-none ${
                   interactive ? "cursor-pointer" : ""
                 }`}
               >
@@ -565,25 +611,29 @@ export function ChessBoard({
         </svg>
       )}
 
-      {/* Dragging piece ghost */}
+      {/* Dragging piece ghost — positioned relative to board container so parent CSS transforms/scroll NEVER offset it */}
       {dragState?.moved && (
         <div
           style={{
-            position: "fixed",
-            left: dragState.x,
-            top: dragState.y,
-            width: boardRef.current ? boardRef.current.clientWidth / 8 : 56,
-            height: boardRef.current ? boardRef.current.clientHeight / 8 : 56,
-            transform: "translate(-50%, -50%) scale(1.08)",
+            position: "absolute",
+            left: dragState.relX,
+            top: dragState.relY,
+            width: "12.5%",
+            height: "12.5%",
+            transform: "translate(-50%, -50%) scale(1.12)",
             pointerEvents: "none",
-            zIndex: 9999,
+            zIndex: 60,
+            willChange: "left, top",
           }}
+          className="flex items-center justify-center drop-shadow-[0_8px_14px_rgba(0,0,0,0.55)]"
         >
-          <ChessPieceSvg
-            color={dragState.color}
-            type={dragState.type}
-            pieceStyle={effectivePieceStyle}
-          />
+          <div className="w-[88%] h-[88%]">
+            <ChessPieceSvg
+              color={dragState.color}
+              type={dragState.type}
+              pieceStyle={effectivePieceStyle}
+            />
+          </div>
         </div>
       )}
 
