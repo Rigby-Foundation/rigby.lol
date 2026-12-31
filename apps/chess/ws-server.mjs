@@ -454,7 +454,7 @@ function tryMatchQueue() {
       const a = queue[i];
       const b = queue[j];
       if (a.ws === b.ws) continue;
-      if (a.ws.chessMeta.userId && a.ws.chessMeta.userId === b.ws.chessMeta.userId) continue;
+      if (a.ws.chessMeta.seatKey && a.ws.chessMeta.seatKey === b.ws.chessMeta.seatKey) continue;
       if (a.timeControl !== b.timeControl || a.rated !== b.rated) continue;
 
       queue.splice(j, 1);
@@ -463,6 +463,7 @@ function tryMatchQueue() {
       const aIsWhite = Math.random() < 0.5;
       const pA = {
         ws: a.ws,
+        seatKey: a.ws.chessMeta.seatKey,
         userId: a.ws.chessMeta.userId,
         username: a.ws.chessMeta.username,
         rating: a.ws.chessMeta.ratings[a.category] || 1500,
@@ -470,6 +471,7 @@ function tryMatchQueue() {
       };
       const pB = {
         ws: b.ws,
+        seatKey: b.ws.chessMeta.seatKey,
         userId: b.ws.chessMeta.userId,
         username: b.ws.chessMeta.username,
         rating: b.ws.chessMeta.ratings[b.category] || 1500,
@@ -520,8 +522,12 @@ server.on("upgrade", async (req, socket, head) => {
     return;
   }
 
+  const rawGuestId = (url.searchParams.get("guestId") || "").trim();
+  const guestId = /^[A-Za-z0-9_-]{8,40}$/.test(rawGuestId) ? rawGuestId : randomId(8);
+  const guestTag = crypto.createHash("sha256").update(guestId).digest("hex").slice(0, 4).toUpperCase();
+
   let userId = null;
-  let username = `Guest-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+  let username = `Guest-${guestTag}`;
   let ratings = { bullet: 1500, blitz: 1500, rapid: 1500, classical: 1500 };
 
   const uid = verifyCookieSession(req.headers.cookie);
@@ -546,8 +552,10 @@ server.on("upgrade", async (req, socket, head) => {
     }
   }
 
+  const seatKey = userId ? `u:${userId}` : `g:${guestId}`;
+
   wss.handleUpgrade(req, socket, head, (ws) => {
-    ws.chessMeta = { userId, username, ratings, inLobby: false, gameId: null };
+    ws.chessMeta = { userId, guestId, seatKey, username, ratings, inLobby: false, gameId: null };
     wss.emit("connection", ws, req);
   });
 });
@@ -611,6 +619,7 @@ wss.on("connection", (ws) => {
 
       const creator = {
         ws,
+        seatKey: ws.chessMeta.seatKey,
         userId: ws.chessMeta.userId,
         username: ws.chessMeta.username,
         rating: ws.chessMeta.ratings[category] || 1500,
@@ -638,15 +647,15 @@ wss.on("connection", (ws) => {
       }
       ws.chessMeta.gameId = g.id;
 
-      // Reconnect existing seated player by userId or socket
-      const uid = ws.chessMeta.userId;
+      // Reconnect existing seated player by seatKey (logged-in userId OR persistent guestId) or socket
+      const mySeatKey = ws.chessMeta.seatKey;
       let myColor = null;
 
-      if (g.white && ((uid && g.white.userId === uid) || g.white.ws === ws)) {
+      if (g.white && ((mySeatKey && g.white.seatKey === mySeatKey) || g.white.ws === ws)) {
         g.white.ws = ws;
         g.white.connected = true;
         myColor = "w";
-      } else if (g.black && ((uid && g.black.userId === uid) || g.black.ws === ws)) {
+      } else if (g.black && ((mySeatKey && g.black.seatKey === mySeatKey) || g.black.ws === ws)) {
         g.black.ws = ws;
         g.black.connected = true;
         myColor = "b";
@@ -654,6 +663,7 @@ wss.on("connection", (ws) => {
         // Claim the open seat!
         const joiner = {
           ws,
+          seatKey: ws.chessMeta.seatKey,
           userId: ws.chessMeta.userId,
           username: ws.chessMeta.username,
           rating: ws.chessMeta.ratings[g.category] || 1500,

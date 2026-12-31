@@ -19,6 +19,7 @@ import {
 import { Badge } from "@rigby/ui/components/badge";
 import { Button } from "@rigby/ui/components/button";
 import { Card, CardContent } from "@rigby/ui/components/card";
+import { buildChessWsUrl } from "@/lib/guest";
 import { useChessPlatform } from "./platform-shell";
 
 interface TimePreset {
@@ -87,8 +88,7 @@ export function LobbyClient() {
       .then((d) => setRecentGames(d.games || []))
       .catch(() => {});
 
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/chess`);
+    const ws = new WebSocket(buildChessWsUrl());
     wsRef.current = ws;
 
     ws.onopen = () => {

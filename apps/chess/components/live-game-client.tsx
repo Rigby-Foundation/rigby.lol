@@ -23,6 +23,7 @@ import { Badge } from "@rigby/ui/components/badge";
 import { Button } from "@rigby/ui/components/button";
 import { Card, CardContent } from "@rigby/ui/components/card";
 import { Input } from "@rigby/ui/components/input";
+import { buildChessWsUrl } from "@/lib/guest";
 import { BOARD_THEMES, nextBoardTheme } from "@/lib/settings";
 import { playChessSound } from "@/lib/sounds";
 import { ChessBoard, type PremoveSpec } from "./chess-board";
@@ -173,8 +174,7 @@ export function LiveGameClient({ gameId }: { gameId: string }) {
 
   // WebSocket lifecycle
   React.useEffect(() => {
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/chess`);
+    const ws = new WebSocket(buildChessWsUrl());
     wsRef.current = ws;
 
     ws.onopen = () => {
