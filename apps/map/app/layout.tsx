@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Manrope, JetBrains_Mono } from "next/font/google";
+import { PwaRegister } from "@rigby/ui/components/pwa-register";
 import "./globals.css";
 
 const manrope = Manrope({
@@ -20,19 +21,33 @@ export const metadata: Metadata = {
   title: "Rigby Maps",
   description:
     "Client-side tactical & measurement map with multi-point geodesic ruler, area measurement, range rings, offensive arrows, zones, MGRS coordinates, and GeoJSON sharing.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Rigby Maps",
+  },
   icons: {
-    icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: "/apple-touch-icon.png",
   },
 };
 
 export const viewport: Viewport = {
   themeColor: "#09090b",
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`dark ${manrope.variable} ${jetbrainsMono.variable}`}>
-      <body className="font-sans overflow-hidden">{children}</body>
+      <body className="font-sans overflow-hidden">
+        <PwaRegister />
+        {children}
+      </body>
     </html>
   );
 }

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Manrope, JetBrains_Mono } from "next/font/google";
+import { PwaRegister } from "@rigby/ui/components/pwa-register";
 import "./globals.css";
 
 const manrope = Manrope({
@@ -20,8 +21,18 @@ export const metadata: Metadata = {
   title: "Rigby",
   description:
     "Rigby is an independent software, privacy, and infrastructure collective behind Kage, sic OS, Rigby Drop, Rigby Mail, Rigby Chess, Rigby Maps, and Rigby Host.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Rigby",
+  },
   icons: {
-    icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: "/apple-touch-icon.png",
   },
   openGraph: {
     title: "Rigby",
@@ -34,12 +45,16 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: "#09090b",
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`dark ${manrope.variable} ${jetbrainsMono.variable}`}>
-      <body className="font-sans">{children}</body>
+      <body className="font-sans">
+        <PwaRegister />
+        {children}
+      </body>
     </html>
   );
 }

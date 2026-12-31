@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Manrope, JetBrains_Mono } from "next/font/google";
+import { PwaRegister } from "@rigby/ui/components/pwa-register";
 import { PlatformShell } from "@/components/platform-shell";
 import "./globals.css";
 
@@ -21,19 +22,31 @@ export const metadata: Metadata = {
   title: "Rigby Chess",
   description:
     "Free chess platform with zero paywalls: live multiplayer with premoves, calibrated Stockfish 19 bots, unlimited tactical puzzles & Puzzle Rush, Stockfish Game Review with coach explanations, Passkeys, and Rigby FairPlay anti-cheat.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Rigby Chess",
+  },
   icons: {
-    icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: "/apple-touch-icon.png",
   },
 };
 
 export const viewport: Viewport = {
   themeColor: "#09090b",
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`dark ${manrope.variable} ${jetbrainsMono.variable}`}>
       <body className="font-sans">
+        <PwaRegister />
         <PlatformShell>{children}</PlatformShell>
       </body>
     </html>

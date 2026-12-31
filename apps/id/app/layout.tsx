@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Manrope, JetBrains_Mono } from "next/font/google";
+import { PwaRegister } from "@rigby/ui/components/pwa-register";
 import { IdShell } from "@/components/id-shell";
 import "./globals.css";
 
@@ -21,17 +22,31 @@ export const metadata: Metadata = {
   title: "RigbyID — Unified Ecosystem Identity",
   description:
     "OpenID Connect (OIDC) and OAuth 2.0 identity provider for the Rigby Foundation ecosystem with Passkeys and TOTP 2FA.",
-  icons: { icon: [{ url: "/favicon.svg", type: "image/svg+xml" }] },
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "RigbyID",
+  },
+  icons: {
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: "/apple-touch-icon.png",
+  },
 };
 
 export const viewport: Viewport = {
   themeColor: "#09090b",
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`dark ${manrope.variable} ${jetbrainsMono.variable}`}>
       <body className="font-sans">
+        <PwaRegister />
         <IdShell>{children}</IdShell>
       </body>
     </html>

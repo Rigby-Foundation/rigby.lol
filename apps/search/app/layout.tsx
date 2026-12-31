@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Manrope, JetBrains_Mono } from "next/font/google";
+import { PwaRegister } from "@rigby/ui/components/pwa-register";
 import { SearchShell } from "@/components/search-shell";
 import "./globals.css";
 
@@ -21,11 +22,24 @@ export const metadata: Metadata = {
   title: "RigbySearch — Independent Web Search Engine",
   description:
     "From-scratch web search engine built by Rigby Foundation with its own crawler, BM25F + PageRank index, and 3-tier RAM/SSD/HDD storage.",
-  icons: { icon: [{ url: "/favicon.svg", type: "image/svg+xml" }] },
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "RigbySearch",
+  },
+  icons: {
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: "/apple-touch-icon.png",
+  },
 };
 
 export const viewport: Viewport = {
   themeColor: "#09090b",
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -40,6 +54,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body className="font-sans">
+        <PwaRegister />
         <SearchShell>{children}</SearchShell>
       </body>
     </html>
