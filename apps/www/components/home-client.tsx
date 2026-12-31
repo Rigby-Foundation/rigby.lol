@@ -66,7 +66,8 @@ const DICT: Record<Lang, Record<string, string>> = {
       "Client-side tactical & measurement map with multi-point geodesic ruler, square km area counting, range rings, arrows, MGRS coordinates, and GeoJSON sharing.",
     open_maps: "Open Maps ↗",
     mail_desc:
-      "Private @rigby.lol forwarding aliases to keep your real inbox hidden from trackers and spam, with instant toggle and delete.",
+      "Tuta-style zero-access encrypted @rigby.lol webmail (RSA-4096 + AES-256-GCM) with E2E internal mail, password-protected external links, spy-pixel blocking, and forwarding aliases.",
+    open_mail: "Open Mail ↗",
     sic_desc:
       "Custom x86_64 kernel in C, Zig UEFI bootloader (zaeboot), musl libc port, userland, OpenGL 2.1, and desktop environment.",
     hosting_title: "Game Infra & Labs.",
@@ -82,7 +83,6 @@ const DICT: Record<Lang, Record<string, string>> = {
       "Self-hosted security challenge arena covering web vulnerabilities, HTTP mechanics, cryptography, and logic puzzles.",
     view_github: "View on GitHub ↗",
     open_drop: "Open Drop ↗",
-    open_mail: "Manage aliases ↗",
     visit: "Visit site ↗",
     learn_more: "Learn more ↗",
     open_arena: "Open arena ↗",
@@ -148,7 +148,8 @@ const DICT: Record<Lang, Record<string, string>> = {
       "Карта с геодезической линейкой, подсчётом км², кольцами радиуса, тактическими стрелками, зонами, координатами MGRS и экспортом в GeoJSON.",
     open_maps: "Открыть Maps ↗",
     mail_desc:
-      "Приватные алиасы @rigby.lol с пересылкой для защиты основной почты от трекеров и спама с мгновенным отключением.",
+      "Шифрованная почта @rigby.lol в духе Tuta (RSA-4096 + AES-256-GCM): E2E-письма, парольная защита для внешних адресатов, блокировка пикселей и алиасы.",
+    open_mail: "Открыть Почту ↗",
     sic_desc:
       "Собственное ядро x86_64 на C, UEFI-загрузчик на Zig (zaeboot), порт musl libc, userland, OpenGL 2.1 и оконный менеджер.",
     hosting_title: "Игровая инфра и лаборатория.",
@@ -164,7 +165,6 @@ const DICT: Record<Lang, Record<string, string>> = {
       "Собственная CTF-арена с задачами по веб-безопасности, HTTP, криптографии и логике.",
     view_github: "Открыть GitHub ↗",
     open_drop: "Открыть Drop ↗",
-    open_mail: "Управлять алиасами ↗",
     visit: "Открыть сайт ↗",
     learn_more: "Подробнее ↗",
     open_arena: "Открыть арену ↗",

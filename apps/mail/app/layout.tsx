@@ -17,12 +17,10 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Rigby Mail",
+  title: "Rigby Mail — Zero-Access Encrypted Email & Private Aliases",
   description:
-    "Private @rigby.lol forwarding aliases to keep your real inbox hidden from trackers and spam.",
-  icons: {
-    icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
-  },
+    "Tuta-style end-to-end encrypted @rigby.lol mailboxes with RSA-OAEP-4096 + AES-256-GCM vault encryption, password-protected external mail, and forwarding aliases.",
+  icons: { icon: [{ url: "/favicon.svg", type: "image/svg+xml" }] },
 };
 
 export const viewport: Viewport = {
@@ -32,7 +30,9 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`dark ${manrope.variable} ${jetbrainsMono.variable}`}>
-      <body className="font-sans">{children}</body>
+      <body className="font-sans bg-[#09090b] text-zinc-100 antialiased min-h-screen">
+        {children}
+      </body>
     </html>
   );
 }

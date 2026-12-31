@@ -21,8 +21,28 @@ function getAliasMapPath(): string {
   return join(getDataDir(), "aliases.txt");
 }
 
+function getMailboxMapPath(): string {
+  return join(getDataDir(), "mailboxes.txt");
+}
+
 let _db: DatabaseSync | null = null;
 let _secret: string | null = null;
+let _inboundSecret: string | null = null;
+
+export function getInboundSecret(): string {
+  if (process.env.INBOUND_SECRET) return process.env.INBOUND_SECRET.trim();
+  if (_inboundSecret) return _inboundSecret;
+  const dataDir = getDataDir();
+  mkdirSync(dataDir, { recursive: true });
+  const p = join(dataDir, ".inbound_secret");
+  if (existsSync(p)) {
+    _inboundSecret = readFileSync(p, "utf-8").trim();
+  } else {
+    _inboundSecret = crypto.randomBytes(32).toString("hex");
+    writeFileSync(p, _inboundSecret, { mode: 0o600 });
+  }
+  return _inboundSecret;
+}
 
 export function getSessionSecret(): string {
   if (_secret) return _secret;
@@ -68,9 +88,62 @@ export function getDb(): DatabaseSync {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_aliases_target ON aliases(target_email);
+
+    CREATE TABLE IF NOT EXISTS mailboxes (
+      id TEXT PRIMARY KEY,
+      owner_sub TEXT NOT NULL UNIQUE,
+      local_part TEXT NOT NULL UNIQUE,
+      address TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL DEFAULT '',
+      public_key_spki TEXT NOT NULL,
+      encrypted_private_key TEXT NOT NULL,
+      key_salt TEXT NOT NULL,
+      key_iv TEXT NOT NULL,
+      recovery_encrypted_private_key TEXT NOT NULL,
+      recovery_salt TEXT NOT NULL,
+      recovery_iv TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mailboxes_address ON mailboxes(address);
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+      folder TEXT NOT NULL DEFAULT 'inbox',
+      from_addr TEXT NOT NULL,
+      to_addr TEXT NOT NULL,
+      message_id_hdr TEXT NOT NULL DEFAULT '',
+      in_reply_to TEXT NOT NULL DEFAULT '',
+      wrapped_key TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      ciphertext TEXT NOT NULL,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      is_starred INTEGER NOT NULL DEFAULT 0,
+      is_e2e INTEGER NOT NULL DEFAULT 0,
+      has_attachments INTEGER NOT NULL DEFAULT 0,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_messages_mb_folder ON messages(mailbox_id, folder, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS external_messages (
+      token TEXT PRIMARY KEY,
+      sender_mailbox_id TEXT NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+      sender_address TEXT NOT NULL,
+      sender_name TEXT NOT NULL DEFAULT '',
+      sender_public_key TEXT NOT NULL,
+      recipient_email TEXT NOT NULL,
+      password_hint TEXT NOT NULL DEFAULT '',
+      salt TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      ciphertext TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
   `);
   _db = db;
   syncPostfixMap();
+  syncMailboxesMap();
   return _db;
 }
 
@@ -146,6 +219,56 @@ export function syncPostfixMap() {
   writeFileSync(tmpPath, lines.join("\n"), { mode: 0o644 });
   chmodSync(tmpPath, 0o644);
   renameSync(tmpPath, target);
+}
+
+export function syncMailboxesMap() {
+  if (!_db) return;
+  const rows = _db
+    .prepare("SELECT local_part, address FROM mailboxes ORDER BY address ASC")
+    .all() as { local_part: string; address: string }[];
+
+  const lines = [
+    "# Managed automatically by Rigby Mail - active encrypted @rigby.lol mailboxes",
+    ...rows.map((r) => `${r.address} ${ALIAS_DOMAIN}/${r.local_part}/`),
+    "",
+  ];
+  const target = getMailboxMapPath();
+  const tmpPath = `${target}.tmp`;
+  writeFileSync(tmpPath, lines.join("\n"), { mode: 0o644 });
+  chmodSync(tmpPath, 0o644);
+  renameSync(tmpPath, target);
+}
+
+export interface MailboxRecord {
+  id: string;
+  owner_sub: string;
+  local_part: string;
+  address: string;
+  display_name: string;
+  public_key_spki: string;
+  encrypted_private_key: string;
+  key_salt: string;
+  key_iv: string;
+  recovery_encrypted_private_key: string;
+  recovery_salt: string;
+  recovery_iv: string;
+  created_at: number;
+}
+
+export function getMailboxByOwner(ownerSub: string): MailboxRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM mailboxes WHERE owner_sub = ?")
+    .get(ownerSub) as MailboxRecord | undefined;
+  return row || null;
+}
+
+export function getMailboxByAddress(address: string): MailboxRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM mailboxes WHERE address = ?")
+    .get(address.trim().toLowerCase()) as MailboxRecord | undefined;
+  return row || null;
 }
 
 export function signSession(email: string): string {

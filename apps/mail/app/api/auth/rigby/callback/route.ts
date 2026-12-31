@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   clearCookieHeader,
+  createAppSessionCookie,
   exchangeCodeForTokens,
   getRequestOrigin,
   getRigbyIdConfig,
@@ -13,6 +14,7 @@ import { getSessionSecret, isValidEmail, signSession } from "@/lib/mail-store";
 export const dynamic = "force-dynamic";
 
 const STATE_COOKIE = "rigby_mail_oidc_state";
+const USER_COOKIE = "rigby_mail_user";
 
 export async function GET(req: Request) {
   const origin = getRequestOrigin(req);
@@ -58,23 +60,34 @@ export async function GET(req: Request) {
       expectedNonce: saved.nonce,
     });
 
-    const email = (claims.email || "").trim().toLowerCase();
-    if (!email || !isValidEmail(email)) {
-      return NextResponse.redirect(`${origin}/?rigby_err=no_email`, {
-        headers: { "Set-Cookie": clearCookieHeader(STATE_COOKIE, secure) },
-      });
-    }
+    const userCookie = createAppSessionCookie(
+      USER_COOKIE,
+      {
+        sub: claims.sub,
+        username: claims.preferred_username,
+        name: claims.name || claims.preferred_username,
+        email: claims.email || null,
+        role: claims.role || "user",
+      },
+      getSessionSecret(),
+      secure
+    );
 
-    const cookieVal = signSession(email);
     const headers = new Headers();
     headers.set("Cache-Control", "no-store");
     headers.append("Set-Cookie", clearCookieHeader(STATE_COOKIE, secure));
-    headers.append(
-      "Set-Cookie",
-      `rigby_mail_sess=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; ${
-        secure ? "Secure; " : ""
-      }Max-Age=${30 * 86400}`
-    );
+    headers.append("Set-Cookie", userCookie);
+
+    const email = (claims.email || "").trim().toLowerCase();
+    if (email && isValidEmail(email)) {
+      const cookieVal = signSession(email);
+      headers.append(
+        "Set-Cookie",
+        `rigby_mail_sess=${cookieVal}; Path=/; HttpOnly; SameSite=Lax; ${
+          secure ? "Secure; " : ""
+        }Max-Age=${30 * 86400}`
+      );
+    }
 
     return NextResponse.redirect(`${origin}/`, { headers });
   } catch (err) {
