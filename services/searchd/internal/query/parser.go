@@ -7,14 +7,18 @@ import (
 )
 
 type ParsedQuery struct {
-	Raw          string
-	Terms        []string // stemmed positive query terms
-	RawTerms     []string // original lowercase terms for snippet highlighting
-	Phrases      []string // exact quoted phrases (lowercase)
-	Exclude      []string // stemmed excluded terms (-word)
-	SiteFilter   string   // site:example.com
-	TitleTerms   []string // intitle:foo (stemmed)
-	Normalized   string   // canonical cache key
+	Raw             string
+	Terms           []string // stemmed positive query terms
+	RawTerms        []string // original lowercase terms for snippet highlighting
+	AltTerms        []string // cross-script expanded Latin terms (e.g. "ютуб" -> "youtube")
+	AltRawTerms     []string // unstemmed cross-script Latin terms for navigational/signal matching
+	AltNormalized   string   // full Latin-expanded query (e.g. "арч линукс" -> "arch linux")
+	AltIsExactAlias bool     // true when every Cyrillic term resolved via canonical brand/tech alias
+	Phrases         []string // exact quoted phrases (lowercase)
+	Exclude         []string // stemmed excluded terms (-word)
+	SiteFilter      string   // site:example.com
+	TitleTerms      []string // intitle:foo (stemmed)
+	Normalized      string   // canonical cache key
 }
 
 func Parse(raw string) ParsedQuery {
@@ -101,6 +105,42 @@ func Parse(raw string) ParsedQuery {
 	}
 
 	pq.Normalized = strings.ToLower(strings.Join(strings.Fields(pq.Raw), " "))
+
+	// Cross-script Cyrillic -> Latin query expansion (e.g. "ютуб" -> "youtube", "арч линукс" -> "arch linux")
+	if text.HasCyrillic(pq.Normalized) && len(pq.RawTerms) > 0 {
+		var altWords []string
+		anyExpanded := false
+		allExact := true
+		for _, rw := range pq.RawTerms {
+			if text.HasCyrillic(rw) {
+				if lat, exact := text.ExpandCrossScriptTerm(rw); lat != "" {
+					anyExpanded = true
+					if !exact {
+						allExact = false
+					}
+					altWords = append(altWords, lat)
+					pq.AltRawTerms = appendUnique(pq.AltRawTerms, lat)
+					for _, st := range text.Tokenize(lat, false) {
+						pq.AltTerms = appendUnique(pq.AltTerms, st)
+					}
+				} else {
+					allExact = false
+					altWords = append(altWords, rw)
+				}
+			} else {
+				altWords = append(altWords, rw)
+				pq.AltRawTerms = appendUnique(pq.AltRawTerms, rw)
+				for _, st := range text.Tokenize(rw, false) {
+					pq.AltTerms = appendUnique(pq.AltTerms, st)
+				}
+			}
+		}
+		if anyExpanded {
+			pq.AltNormalized = strings.Join(altWords, " ")
+			pq.AltIsExactAlias = allExact
+		}
+	}
+
 	return pq
 }
 

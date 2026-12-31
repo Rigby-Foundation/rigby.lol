@@ -86,6 +86,15 @@ func HasCyrillic(s string) bool {
 	return false
 }
 
+func HasUkrainianChars(s string) bool {
+	for _, r := range strings.ToLower(s) {
+		if r == 'і' || r == 'ї' || r == 'є' || r == 'ґ' {
+			return true
+		}
+	}
+	return false
+}
+
 var boilerplateSubdomains = []string{
 	"terms", "policies", "policy", "legal", "privacy", "shop", "store", "careers", "jobs",
 	"status", "support", "help", "ads", "billing", "account", "accounts", "login", "auth",
@@ -115,13 +124,13 @@ var globalTLDBoost = map[string]float64{
 }
 
 // ComputeSignals computes a comprehensive relevancy multiplier combining:
-// - Navigational root-domain & brand match
-// - Subdomain intent matching (e.g. "rigby chess" -> chess.rigby.lol; "arch linux" -> archlinux.org NOT bbs./terms.)
+// - Navigational root-domain & brand match (including cross-script Cyrillic -> Latin aliases!)
+// - Subdomain intent matching (e.g. "rigby chess" / "ригби шахматы" -> chess.rigby.lol)
 // - Exact / prefix title match
 // - URL path depth & homepage authority
-// - Boilerplate / legal / contact / mirror / app-store / foreign-wiki demotion
-// - Language alignment (Latin vs Cyrillic)
-func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilter string) float64 {
+// - Boilerplate / legal / contact / mirror / app-store / wrong-language wiki demotion
+// - Language alignment (Latin vs Russian vs Ukrainian)
+func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, altQuery string, altTerms []string, siteFilter string) float64 {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return 1.0
@@ -129,6 +138,8 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 	dp := ParseDomain(u.Hostname())
 	normQuery := strings.ToLower(strings.Join(strings.Fields(rawQuery), " "))
 	compactQuery := CompactAlphaNum(normQuery)
+	normAlt := strings.ToLower(strings.Join(strings.Fields(altQuery), " "))
+	compactAlt := CompactAlphaNum(normAlt)
 	cleanTitle := strings.ToLower(strings.Join(strings.Fields(title), " "))
 	compactTitle := CompactAlphaNum(cleanTitle)
 	lowerPath := strings.ToLower(u.Path)
@@ -140,24 +151,42 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 	if trimmedPath != "" {
 		pathSegments = len(strings.Split(trimmedPath, "/"))
 	}
+	decodedPath, _ := url.PathUnescape(trimmedPath)
+	decodedPathLower := strings.ToLower(decodedPath)
 	isRootHome := trimmedPath == "" ||
 		trimmedPath == "index.html" ||
 		trimmedPath == "index.htm" ||
 		trimmedPath == "en" ||
 		trimmedPath == "en-us" ||
+		trimmedPath == "ru" ||
+		trimmedPath == "uk" ||
 		trimmedPath == "home" ||
 		trimmedPath == "wiki/main_page" ||
-		trimmedPath == "title/main_page"
+		trimmedPath == "title/main_page" ||
+		decodedPathLower == "wiki/заглавная_страница" ||
+		decodedPathLower == "wiki/головна_сторінка"
 
 	mult := 1.0
+	queryCyrillic := HasCyrillic(normQuery)
+	queryUkrainian := HasUkrainianChars(normQuery)
 
-	// 1. Navigational Brand / Domain Stem Matching
+	// Combine terms (raw + cross-script alt) for subdomain intent detection
+	allTerms := make([]string, 0, len(rawTerms)+len(altTerms))
+	allTerms = append(allTerms, rawTerms...)
+	allTerms = append(allTerms, altTerms...)
+
+	// 1. Navigational Brand / Domain Stem Matching (primary OR cross-script Latin alias!)
 	stemNoHyphen := strings.ReplaceAll(dp.Stem, "-", "")
-	exactBrandMatch := compactQuery != "" && (dp.Stem == compactQuery || stemNoHyphen == compactQuery)
-	canonicalSuffixMatch := !exactBrandMatch && compactQuery != "" && len(rawTerms) == 1 && len(compactQuery) >= 3 &&
-		(dp.Stem == compactQuery+"-lang" || dp.Stem == compactQuery+"-project" || dp.Stem == compactQuery+"-os")
+	matchBrand := func(cq string) bool {
+		return cq != "" && (dp.Stem == cq || stemNoHyphen == cq)
+	}
+	exactBrandMatch := matchBrand(compactQuery) || matchBrand(compactAlt)
+	canonicalSuffixMatch := !exactBrandMatch && ((compactQuery != "" && len(rawTerms) == 1 && len(compactQuery) >= 3 &&
+		(dp.Stem == compactQuery+"-lang" || dp.Stem == compactQuery+"-project" || dp.Stem == compactQuery+"-os")) ||
+		(compactAlt != "" && len(altTerms) == 1 && len(compactAlt) >= 3 &&
+			(dp.Stem == compactAlt+"-lang" || dp.Stem == compactAlt+"-project" || dp.Stem == compactAlt+"-os")))
 
-	// Check if user explicitly requested a specific subdomain (e.g. "rigby chess", "arch wiki", "github docs")
+	// Check if user explicitly requested a specific subdomain (e.g. "rigby chess", "ригби шахматы", "arch wiki")
 	subMatchesQuery := false
 	if dp.Subdomain != "" {
 		subParts := strings.Split(dp.Subdomain, ".")
@@ -165,8 +194,8 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 			if len(sp) < 2 {
 				continue
 			}
-			for _, qt := range rawTerms {
-				if qt == sp || strings.HasPrefix(qt, sp) && len(sp) >= 3 {
+			for _, qt := range allTerms {
+				if qt == sp || (strings.HasPrefix(qt, sp) && len(sp) >= 3) {
 					subMatchesQuery = true
 					break
 				}
@@ -174,11 +203,11 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 		}
 	}
 
-	// Combined subdomain + root match (e.g. "rigby chess" -> chess.rigby.lol, "arch wiki" -> wiki.archlinux.org)
+	// Combined subdomain + root match (e.g. "rigby chess" / "ригби шахматы" -> chess.rigby.lol)
 	subPlusRootMatch := false
 	if dp.Subdomain != "" && subMatchesQuery {
-		for _, qt := range rawTerms {
-			if qt == dp.Stem || strings.HasPrefix(dp.Stem, qt) && len(qt) >= 4 {
+		for _, qt := range allTerms {
+			if qt == dp.Stem || (strings.HasPrefix(dp.Stem, qt) && len(qt) >= 4) {
 				subPlusRootMatch = true
 				break
 			}
@@ -187,13 +216,24 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 
 	if exactBrandMatch {
 		if dp.IsApex && isRootHome && u.RawQuery == "" {
-			mult *= 6.5 // Strong navigational homepage boost (archlinux.org, google.com, github.com, rigby.lol, python.org)
+			mult *= 6.5 // Strong navigational homepage boost (youtube.com, archlinux.org, google.com, github.com, rigby.lol)
 		} else if dp.IsApex && pathSegments <= 1 && u.RawQuery == "" {
 			mult *= 1.85
 		} else if dp.IsApex {
 			mult *= 1.25
-		} else if dp.Stem == "wikipedia" && dp.Subdomain == "en" && isRootHome {
-			mult *= 4.8 // en.wikipedia.org/wiki/Main_Page for "wikipedia"
+		} else if dp.Stem == "wikipedia" && isRootHome {
+			// Match Wikipedia edition to the user's query language!
+			if !queryCyrillic && dp.Subdomain == "en" {
+				mult *= 4.8
+			} else if queryUkrainian && dp.Subdomain == "uk" {
+				mult *= 6.8
+			} else if queryCyrillic && !queryUkrainian && dp.Subdomain == "ru" {
+				mult *= 6.8
+			} else if queryCyrillic && (dp.Subdomain == "ru" || dp.Subdomain == "uk") {
+				mult *= 4.5
+			} else {
+				mult *= 0.45
+			}
 		} else if subMatchesQuery {
 			mult *= 2.2
 		} else {
@@ -219,23 +259,35 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 		subDepth := len(strings.Split(dp.Subdomain, "."))
 		if subDepth >= 2 {
 			mult *= 0.62
-		} else if dp.Subdomain != "en" && dp.Subdomain != "docs" && dp.Subdomain != "wiki" && dp.Subdomain != "developer" {
+		} else if dp.Subdomain != "en" && dp.Subdomain != "ru" && dp.Subdomain != "uk" && dp.Subdomain != "docs" && dp.Subdomain != "wiki" && dp.Subdomain != "developer" {
 			mult *= 0.84
 		}
 	}
 
-	// 2. Exact / Prefix Title Match
-	if compactQuery != "" && compactTitle == compactQuery {
-		mult *= 2.2
-	} else if normQuery != "" && (strings.HasPrefix(cleanTitle, normQuery+" ") ||
-		strings.HasPrefix(cleanTitle, normQuery+":") ||
-		strings.HasPrefix(cleanTitle, normQuery+" -") ||
-		strings.HasPrefix(cleanTitle, normQuery+" —") ||
-		strings.HasPrefix(cleanTitle, normQuery+" |") ||
-		strings.HasPrefix(cleanTitle, normQuery+" ·")) {
-		mult *= 1.45
-	} else if normQuery != "" && strings.Contains(cleanTitle, normQuery) {
-		mult *= 1.15
+	// 2. Exact / Prefix Title Match (primary OR cross-script Latin alias!)
+	titleMatchMult := func(nq, cq string) float64 {
+		if cq != "" && compactTitle == cq {
+			return 2.2
+		}
+		if nq != "" && (strings.HasPrefix(cleanTitle, nq+" ") ||
+			strings.HasPrefix(cleanTitle, nq+":") ||
+			strings.HasPrefix(cleanTitle, nq+" -") ||
+			strings.HasPrefix(cleanTitle, nq+" —") ||
+			strings.HasPrefix(cleanTitle, nq+" |") ||
+			strings.HasPrefix(cleanTitle, nq+" ·")) {
+			return 1.45
+		}
+		if nq != "" && strings.Contains(cleanTitle, nq) {
+			return 1.15
+		}
+		return 1.0
+	}
+	tmPrimary := titleMatchMult(normQuery, compactQuery)
+	tmAlt := titleMatchMult(normAlt, compactAlt)
+	if tmAlt > tmPrimary {
+		mult *= tmAlt
+	} else {
+		mult *= tmPrimary
 	}
 
 	// 3. URL Path Depth & Cleanliness
@@ -250,15 +302,15 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 		mult *= 0.78
 	}
 
-	// 4. Global TLD preference for non-localized brand queries
-	if b, ok := globalTLDBoost[dp.TLD]; ok && !HasCyrillic(normQuery) {
+	// 4. Global TLD preference for non-localized or brand-alias queries
+	if b, ok := globalTLDBoost[dp.TLD]; ok && (!queryCyrillic || exactBrandMatch) {
 		mult *= b
 	}
 
 	// 5. Boilerplate / Legal / Contact / Mirror / App Store Demotion (unless user asked for them!)
 	userWantsBoilerplate := false
 	for _, bw := range boilerplateQueryWords {
-		for _, qt := range rawTerms {
+		for _, qt := range allTerms {
 			if qt == bw {
 				userWantsBoilerplate = true
 				break
@@ -282,10 +334,19 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 		}
 		if !isBoilerplate {
 			for _, bp := range boilerplatePathTokens {
-				if strings.Contains(lowerPath, bp) || strings.Contains(lowerURL, bp) {
+				if strings.Contains(lowerPath, bp) || strings.Contains(lowerURL, bp) || strings.Contains(decodedPathLower, bp) {
 					isBoilerplate = true
 					break
 				}
+			}
+			// Also demote Russian/Ukrainian Wikipedia namespace boilerplate (Википедия:..., Служебная:..., Обсуждение:...)
+			if strings.Contains(decodedPathLower, "википедия:") ||
+				strings.Contains(decodedPathLower, "вікіпедія:") ||
+				strings.Contains(decodedPathLower, "служебная:") ||
+				strings.Contains(decodedPathLower, "спеціальна:") ||
+				strings.Contains(decodedPathLower, "обсуждение:") ||
+				strings.Contains(decodedPathLower, "обговорення:") {
+				isBoilerplate = true
 			}
 		}
 		// Demote mirror sites and app-store listings on general queries
@@ -302,8 +363,7 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 		}
 	}
 
-	// 6. Language Alignment (prevent obscure-language Wikipedia subdomains flooding Latin queries)
-	queryCyrillic := HasCyrillic(normQuery)
+	// 6. Language Alignment (prevent obscure-language Wikipedia subdomains flooding both Latin & Russian/Ukrainian queries!)
 	if !queryCyrillic {
 		if dp.RootDomain == "wikipedia.org" && dp.Subdomain != "" && dp.Subdomain != "en" && dp.Subdomain != "simple" {
 			mult *= 0.32
@@ -312,8 +372,21 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 			mult *= 0.65
 		}
 	} else {
-		if HasCyrillic(title) || dp.Subdomain == "uk" || dp.Subdomain == "ru" || dp.TLD == "ua" {
-			mult *= 1.55
+		if dp.RootDomain == "wikipedia.org" && dp.Subdomain != "" {
+			if queryUkrainian && dp.Subdomain == "uk" {
+				mult *= 1.65
+			} else if !queryUkrainian && dp.Subdomain == "ru" {
+				mult *= 1.65
+			} else if dp.Subdomain == "ru" || dp.Subdomain == "uk" {
+				mult *= 1.15
+			} else {
+				// Demote minor Cyrillic-script Wikipedias (ba., av., tt., ce., be-tarask., etc.) on RU/UK queries!
+				mult *= 0.25
+			}
+		} else if !exactBrandMatch && !subPlusRootMatch {
+			if HasCyrillic(title) || dp.Subdomain == "uk" || dp.Subdomain == "ru" || dp.TLD == "ua" {
+				mult *= 1.45
+			}
 		}
 	}
 
@@ -332,19 +405,22 @@ func ComputeSignals(rawURL, title, rawQuery string, rawTerms []string, siteFilte
 
 // ComputeSEOBoost applies explicit technical SEO signals parsed from <html lang>,
 // Schema.org JSON-LD, and <meta name="description"> to gently reward well-structured,
-// language-matched pages without overriding core relevance.
-func ComputeSEOBoost(lang, schemaType, metaDesc, rawQuery string) float64 {
+// language-matched pages without penalizing canonical English sites on cross-script queries.
+func ComputeSEOBoost(lang, schemaType, metaDesc, rawQuery, altQuery string) float64 {
 	mult := 1.0
 	queryCyrillic := HasCyrillic(rawQuery)
+	hasCrossScript := altQuery != ""
 	l := strings.ToLower(strings.TrimSpace(lang))
 
 	if l != "" {
 		if queryCyrillic {
 			switch l {
-			case "uk", "ru", "be", "bg", "sr":
+			case "uk", "ru":
 				mult *= 1.20
 			case "en":
-				mult *= 0.80
+				if !hasCrossScript {
+					mult *= 0.80
+				}
 			}
 		} else {
 			switch l {
