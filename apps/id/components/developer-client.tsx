@@ -5,6 +5,7 @@ import { Check, Code2, Copy, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-re
 import { Badge } from "@rigby/ui/components/badge";
 import { Button } from "@rigby/ui/components/button";
 import { Card, CardContent } from "@rigby/ui/components/card";
+import { Checkbox } from "@rigby/ui/components/checkbox";
 import { Input } from "@rigby/ui/components/input";
 import { Label } from "@rigby/ui/components/label";
 import { Textarea } from "@rigby/ui/components/textarea";
@@ -245,12 +246,15 @@ export function DeveloperClient() {
                 />
               </div>
 
-              <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer pt-1">
-                <input
-                  type="checkbox"
+              <label
+                htmlFor="dev-app-public"
+                className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer select-none pt-1"
+              >
+                <Checkbox
+                  id="dev-app-public"
                   checked={isPublic}
-                  onChange={(e) => setIsPublic(e.target.checked)}
-                  className="mt-0.5 accent-[#FF5A1F]"
+                  onCheckedChange={(v) => setIsPublic(v === true)}
+                  className="mt-0.5"
                 />
                 <span>
                   <strong className="text-white">Public client (PKCE S256 only)</strong> — for SPAs,
@@ -259,12 +263,15 @@ export function DeveloperClient() {
               </label>
 
               {isAdmin && (
-                <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
-                  <input
-                    type="checkbox"
+                <label
+                  htmlFor="dev-app-first-party"
+                  className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer select-none"
+                >
+                  <Checkbox
+                    id="dev-app-first-party"
                     checked={isFirstParty}
-                    onChange={(e) => setIsFirstParty(e.target.checked)}
-                    className="mt-0.5 accent-[#FF5A1F]"
+                    onCheckedChange={(v) => setIsFirstParty(v === true)}
+                    className="mt-0.5"
                   />
                   <span>
                     <strong className="text-white">First-party trusted (Admin)</strong> — skips consent screen.

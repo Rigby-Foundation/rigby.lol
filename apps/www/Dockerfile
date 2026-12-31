@@ -15,6 +15,8 @@ COPY apps/id/package.json apps/id/
 COPY apps/search/package.json apps/search/
 COPY apps/notes/package.json apps/notes/
 COPY apps/meet/package.json apps/meet/
+COPY apps/paste/package.json apps/paste/
+COPY apps/cal/package.json apps/cal/
 
 RUN bun install
 

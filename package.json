@@ -30,7 +30,9 @@
     "dev:id": "turbo run dev --filter=@rigby/id",
     "dev:search": "turbo run dev --filter=@rigby/search",
     "dev:notes": "turbo run dev --filter=@rigby/notes",
-    "dev:meet": "turbo run dev --filter=@rigby/meet"
+    "dev:meet": "turbo run dev --filter=@rigby/meet",
+    "dev:paste": "turbo run dev --filter=@rigby/paste",
+    "dev:cal": "turbo run dev --filter=@rigby/cal"
   },
   "devDependencies": {
     "turbo": "^2.7.4",

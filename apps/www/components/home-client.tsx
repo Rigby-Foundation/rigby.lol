@@ -3,8 +3,10 @@
 import * as React from "react";
 import {
   ArrowUpRight,
+  Calendar,
   Cpu,
   Crown,
+  FileCode2,
   FileText,
   Flag,
   Globe,
@@ -57,6 +59,12 @@ const DICT: Record<Lang, Record<string, string>> = {
     notes_desc:
       "Zero-knowledge AES-256-GCM encrypted collaborative Markdown docs with live WebSocket sync and URL-fragment keys.",
     open_notes: "Open Notes ↗",
+    paste_desc:
+      "Zero-knowledge AES-256-GCM encrypted code & diff pastebin with syntax highlighting, passphrase locks, and bot-safe burn-after-read.",
+    open_paste: "Open Paste ↗",
+    cal_desc:
+      "Zero-knowledge encrypted calendar with Month, Week, and Agenda views, recurring events, 1-click Rigby Meet rooms, and standard .ics import/export.",
+    open_cal: "Open Calendar ↗",
     drop_desc:
       "Zero-knowledge encrypted text and temporary file drops (AES-256-GCM in browser) plus instant WebRTC P2P transfers.",
     chess_desc:
@@ -139,6 +147,12 @@ const DICT: Record<Lang, Record<string, string>> = {
     notes_desc:
       "Шифрованные совместные Markdown-документы (AES-256-GCM в браузере) с живой синхронизацией по WebSocket и ключом в URL.",
     open_notes: "Открыть Notes ↗",
+    paste_desc:
+      "Шифрованный пастбин для кода и diff (AES-256-GCM в браузере) с подсветкой синтаксиса, паролем и сжиганием после прочтения.",
+    open_paste: "Открыть Paste ↗",
+    cal_desc:
+      "Шифрованный календарь с видами Месяц/Неделя/Список, повторами, комнатами Rigby Meet в 1 клик и импортом/экспортом .ics.",
+    open_cal: "Открыть Календарь ↗",
     drop_desc:
       "Шифрованный обмен текстом и временными файлами (AES-256-GCM в браузере) плюс мгновенная P2P-передача через WebRTC.",
     chess_desc:
@@ -300,6 +314,22 @@ export function HomeClient() {
       title: "Rigby Notes",
       desc: t.notes_desc,
       cta: t.open_notes,
+    },
+    {
+      href: "https://paste.rigby.lol",
+      icon: FileCode2,
+      tag: "paste.rigby.lol",
+      title: "Rigby Paste",
+      desc: t.paste_desc,
+      cta: t.open_paste,
+    },
+    {
+      href: "https://cal.rigby.lol",
+      icon: Calendar,
+      tag: "cal.rigby.lol",
+      title: "Rigby Calendar",
+      desc: t.cal_desc,
+      cta: t.open_cal,
     },
     {
       href: "https://github.com/Rigby-Foundation/sic",
@@ -631,6 +661,26 @@ export function HomeClient() {
                 <li>
                   <a href="https://maps.rigby.lol" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
                     Rigby Maps
+                  </a>
+                </li>
+                <li>
+                  <a href="https://notes.rigby.lol" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
+                    Rigby Notes
+                  </a>
+                </li>
+                <li>
+                  <a href="https://meet.rigby.lol" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
+                    Rigby Meet
+                  </a>
+                </li>
+                <li>
+                  <a href="https://paste.rigby.lol" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
+                    Rigby Paste
+                  </a>
+                </li>
+                <li>
+                  <a href="https://cal.rigby.lol" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">
+                    Rigby Calendar
                   </a>
                 </li>
                 <li>

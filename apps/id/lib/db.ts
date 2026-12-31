@@ -110,6 +110,26 @@ const FIRST_PARTY_CLIENTS = [
       "http://localhost:3008/api/auth/rigby/callback",
     ],
   },
+  {
+    client_id: "rigby-paste",
+    name: "Rigby Paste",
+    description: "Zero-knowledge AES-256-GCM encrypted code & diff pastebin with burn-after-read.",
+    homepage_url: "https://paste.rigby.lol",
+    redirect_uris: [
+      "https://paste.rigby.lol/api/auth/rigby/callback",
+      "http://localhost:3009/api/auth/rigby/callback",
+    ],
+  },
+  {
+    client_id: "rigby-cal",
+    name: "Rigby Calendar",
+    description: "Zero-knowledge encrypted calendar with Month/Week/Agenda views, Meet rooms, and .ics.",
+    homepage_url: "https://cal.rigby.lol",
+    redirect_uris: [
+      "https://cal.rigby.lol/api/auth/rigby/callback",
+      "http://localhost:3010/api/auth/rigby/callback",
+    ],
+  },
 ];
 
 async function initSchema(pool: Pool): Promise<void> {

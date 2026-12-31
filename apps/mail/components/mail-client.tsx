@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { Button } from "@rigby/ui/components/button";
 import { Card, CardContent } from "@rigby/ui/components/card";
+import { Checkbox } from "@rigby/ui/components/checkbox";
 import { Input } from "@rigby/ui/components/input";
 import { Label } from "@rigby/ui/components/label";
 import { RigbyLogo } from "@rigby/ui/components/rigby-logo";
@@ -1374,16 +1375,18 @@ export function MailClient() {
               {/* External Tuta-style Password E2E toggle */}
               {!compInternalPubKey && compTo.includes("@") && (
                 <div className="rounded-lg border border-white/[0.08] bg-[#09090b] p-3 space-y-2.5">
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <label
+                    htmlFor="mail-ext-e2e"
+                    className="flex items-center justify-between gap-2 cursor-pointer select-none"
+                  >
                     <span className="text-xs text-zinc-300 flex items-center gap-1.5">
                       <Lock className="h-3.5 w-3.5 text-[#FF5A1F]" />
                       <span>Encrypt external email with a shared password (Tuta-style)</span>
                     </span>
-                    <input
-                      type="checkbox"
+                    <Checkbox
+                      id="mail-ext-e2e"
                       checked={compExternalE2E}
-                      onChange={(e) => setCompExternalE2E(e.target.checked)}
-                      className="accent-[#FF5A1F]"
+                      onCheckedChange={(v) => setCompExternalE2E(v === true)}
                     />
                   </label>
                   {compExternalE2E && (
