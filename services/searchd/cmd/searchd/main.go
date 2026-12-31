@@ -175,8 +175,14 @@ func main() {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
+			evicted, pruned := store.EvictColdSSDTier()
 			store.Cache.Clear()
-			writeJSON(w, 200, map[string]any{"ok": true, "recomputedDocs": n})
+			writeJSON(w, 200, map[string]any{
+				"ok":              true,
+				"recomputedDocs":  n,
+				"evictedPostings": evicted,
+				"prunedFrontier":  pruned,
+			})
 		case "clear-cache":
 			store.Cache.Clear()
 			writeJSON(w, 200, map[string]any{"ok": true})

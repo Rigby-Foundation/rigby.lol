@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/Rigby-Foundation/rigby.lol/services/searchd/internal/rank"
 	"github.com/Rigby-Foundation/rigby.lol/services/searchd/internal/storage"
@@ -176,7 +177,7 @@ func (c *Crawler) Start(ctx context.Context) {
 		log.Printf("[crawler] seeded %d new starter root URLs into frontier", added)
 	}
 
-	// Periodic PageRank + Hot Tier promotion worker
+	// Periodic PageRank + Hot Tier promotion + Automatic SSD -> HDD eviction worker
 	go func() {
 		ticker := time.NewTicker(4 * time.Minute)
 		defer ticker.Stop()
@@ -187,6 +188,10 @@ func (c *Crawler) Start(ctx context.Context) {
 			case <-ticker.C:
 				if n, err := c.store.RecomputePageRankAndHotTier(); err == nil && n > 0 {
 					log.Printf("[tier-mgr] recomputed PageRank & SSD hot tier across %d docs", n)
+				}
+				evicted, pruned := c.store.EvictColdSSDTier()
+				if evicted > 0 || pruned > 0 {
+					log.Printf("[tier-mgr] evicted %d cold SSD postings (-> HDD only) & pruned %d frontier rows", evicted, pruned)
 				}
 			}
 		}
@@ -438,6 +443,27 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 		}
 	}
 
+	// Detect link-farm / heavy CJK-spam directories so they cannot hijack the crawl frontier or PageRank graph
+	wordCount := len(strings.Fields(extracted.Body))
+	isLinkFarm := false
+	if len(followLinks) > 25 {
+		uniqueOutDomains := make(map[string]struct{}, 32)
+		for _, lk := range followLinks {
+			if lu, err := url.Parse(lk.URL); err == nil {
+				uniqueOutDomains[rank.ParseDomain(lu.Hostname()).RootDomain] = struct{}{}
+			}
+		}
+		if len(uniqueOutDomains) >= 25 && wordCount < 350 {
+			isLinkFarm = true
+		}
+	}
+	isHeavyCJK := cjkRatio(title+" "+extracted.Body) > 0.35
+
+	linksForGraph := followLinks
+	if isLinkFarm {
+		linksForGraph = nil // don't let link-farm directories pollute PageRank
+	}
+
 	_, err = c.store.IndexDocument(storage.IndexedDocInput{
 		URL:         finalStr,
 		Host:        finalHost,
@@ -452,9 +478,9 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 		RichJSON:    richJSON,
 		Headings:    extracted.Headings,
 		Body:        extracted.Body,
-		OutLinks:    followLinks,
+		OutLinks:    linksForGraph,
 		ContentHash: extracted.ContentHash,
-		IsHotSeed:   item.Depth <= 1,
+		IsHotSeed:   item.Depth <= 1 && !isLinkFarm && !isHeavyCJK,
 	})
 	if err != nil {
 		c.store.MarkFrontierStatus(item.URLHash, "error")
@@ -470,7 +496,7 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 		URL:       finalStr,
 		Title:     title,
 		Host:      finalHost,
-		Words:     len(strings.Fields(extracted.Body)),
+		Words:     wordCount,
 		CrawledAt: time.Now().Unix(),
 	}}, c.recent...)
 	if len(c.recent) > 25 {
@@ -478,46 +504,76 @@ func (c *Crawler) processItem(ctx context.Context, item storage.FrontierItem) {
 	}
 	c.recentMu.Unlock()
 
-	// Enqueue discovered followable links + hreflang alternates + apex root homepages!
-	if !noFollow && item.Depth < c.maxDepth && (len(followLinks) > 0 || len(extracted.HrefLangURLs) > 0) {
+	// Enqueue discovered followable links + hreflang alternates + bounded apex root homepages
+	if !noFollow && !isLinkFarm && item.Depth < c.maxDepth && (len(followLinks) > 0 || len(extracted.HrefLangURLs) > 0) {
 		var sameDomain []string
 		var crossDomain []string
 		var rootHomepages []string
 		seenRoots := make(map[string]struct{})
+		maxSame, maxCross, maxRoots := 12, 15, 5
+		if isHeavyCJK {
+			maxSame, maxCross, maxRoots = 3, 3, 0
+		}
 		for _, lk := range followLinks {
 			if lu, err := url.Parse(lk.URL); err == nil {
 				lh := strings.ToLower(lu.Hostname())
 				dp := rank.ParseDomain(lh)
-				if dp.RootDomain != "" {
-					if _, ok := seenRoots[dp.RootDomain]; !ok && len(rootHomepages) < 15 {
+				if maxRoots > 0 && item.Depth <= 2 && item.Priority >= 3.0 && dp.RootDomain != "" {
+					if _, ok := seenRoots[dp.RootDomain]; !ok && len(rootHomepages) < maxRoots {
 						seenRoots[dp.RootDomain] = struct{}{}
 						rootHomepages = append(rootHomepages, "https://"+dp.RootDomain+"/")
 					}
 				}
 				if lh == finalHost {
-					if len(sameDomain) < 20 {
+					if len(sameDomain) < maxSame {
 						sameDomain = append(sameDomain, lk.URL)
 					}
 				} else {
-					if len(crossDomain) < 25 {
+					if len(crossDomain) < maxCross {
 						crossDomain = append(crossDomain, lk.URL)
 					}
 				}
 			}
 		}
 		nextPriority := item.Priority * 0.72
+		if isHeavyCJK {
+			nextPriority *= 0.25
+		}
 		if nextPriority < 0.2 {
 			nextPriority = 0.2
 		}
 		if len(rootHomepages) > 0 {
-			c.store.EnqueueURLs(rootHomepages, 1, 8.5)
+			rootPrio := item.Priority * 0.80
+			if rootPrio > 5.5 {
+				rootPrio = 5.5
+			}
+			c.store.EnqueueURLs(rootHomepages, 1, rootPrio)
 		}
-		if len(extracted.HrefLangURLs) > 0 {
-			c.store.EnqueueURLs(extracted.HrefLangURLs, item.Depth+1, nextPriority*1.1)
+		if len(extracted.HrefLangURLs) > 0 && !isHeavyCJK {
+			c.store.EnqueueURLs(extracted.HrefLangURLs, item.Depth+1, nextPriority*1.05)
 		}
-		c.store.EnqueueURLs(crossDomain, item.Depth+1, nextPriority*1.15)
+		c.store.EnqueueURLs(crossDomain, item.Depth+1, nextPriority*1.05)
 		c.store.EnqueueURLs(sameDomain, item.Depth+1, nextPriority*0.85)
 	}
+}
+
+func cjkRatio(s string) float64 {
+	var total, cjk int
+	for _, r := range s {
+		if total >= 600 {
+			break
+		}
+		if unicode.IsLetter(r) {
+			total++
+			if unicode.In(r, unicode.Han) {
+				cjk++
+			}
+		}
+	}
+	if total < 12 {
+		return 0
+	}
+	return float64(cjk) / float64(total)
 }
 
 func (c *Crawler) SetPaused(p bool) { c.paused.Store(p) }

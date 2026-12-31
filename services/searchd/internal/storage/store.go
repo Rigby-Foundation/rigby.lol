@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -26,6 +27,13 @@ import (
 // - Tier 1: RAM L1 query cache + L1 hot postings cache
 // - Tier 2: SSD hot.db (metadata, hot-topics inverted index, link graph, PageRank, frontier) + L2 warm query cache
 // - Tier 3: HDD cold document packs + 256-shard cold inverted index
+const (
+	maxSSDHotDocs      = 20000
+	maxSSDHotPostings  = 8000000
+	maxSSDHotTerms     = 250000
+	maxFrontierPending = 300000
+)
+
 type Store struct {
 	db     *sql.DB
 	ssdDir string
@@ -35,6 +43,10 @@ type Store struct {
 	writeMu sync.Mutex
 	seenMu  sync.RWMutex
 	seen    map[string]struct{} // fast RAM URL dedup filter
+
+	pendingApprox      atomic.Int64
+	ssdEvictedPostings atomic.Int64
+	frontierPruned     atomic.Int64
 }
 
 type OutLinkInput struct {
@@ -114,6 +126,8 @@ func NewStore(ssdDir, hddDir string, ramCacheMB, ssdCacheMB int) (*Store, error)
 }
 
 func (s *Store) initSchema() error {
+	// Enable incremental auto_vacuum for new DBs so evicted SSD pages return to the OS
+	_, _ = s.db.Exec(`PRAGMA auto_vacuum = INCREMENTAL`)
 	schema := `
 	CREATE TABLE IF NOT EXISTS docs (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -228,19 +242,32 @@ func (s *Store) initSchema() error {
 }
 
 func (s *Store) preloadSeen() {
-	rows, err := s.db.Query(`SELECT url_hash FROM frontier LIMIT 500000`)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
 	s.seenMu.Lock()
-	for rows.Next() {
-		var h string
-		if rows.Scan(&h) == nil {
-			s.seen[h] = struct{}{}
+	// Always preload already-indexed docs so pruned frontier rows are never re-crawled
+	if dRows, err := s.db.Query(`SELECT url_hash FROM docs LIMIT 500000`); err == nil {
+		for dRows.Next() {
+			var h string
+			if dRows.Scan(&h) == nil {
+				s.seen[h] = struct{}{}
+			}
 		}
+		dRows.Close()
+	}
+	if rows, err := s.db.Query(`SELECT url_hash FROM frontier WHERE status = 'pending' ORDER BY priority DESC LIMIT 400000`); err == nil {
+		for rows.Next() {
+			var h string
+			if rows.Scan(&h) == nil {
+				s.seen[h] = struct{}{}
+			}
+		}
+		rows.Close()
 	}
 	s.seenMu.Unlock()
+
+	var pending int64
+	if s.db.QueryRow(`SELECT COUNT(*) FROM frontier WHERE status = 'pending'`).Scan(&pending) == nil {
+		s.pendingApprox.Store(pending)
+	}
 }
 
 func (s *Store) IsSeen(urlHash string) bool {
@@ -250,9 +277,13 @@ func (s *Store) IsSeen(urlHash string) bool {
 	return ok
 }
 
-// EnqueueURLs inserts newly discovered URLs into the frontier cleanly (deduplicated).
+// EnqueueURLs inserts newly discovered URLs into the frontier cleanly (deduplicated & bounded).
 func (s *Store) EnqueueURLs(urls []string, depth int, priority float64) int {
 	if len(urls) == 0 {
+		return 0
+	}
+	// Backpressure: when frontier is already full, only accept high-priority URLs (seeds, sitemaps, clean roots)
+	if s.pendingApprox.Load() >= maxFrontierPending && priority < 5.0 {
 		return 0
 	}
 	now := time.Now().Unix()
@@ -312,6 +343,9 @@ func (s *Store) EnqueueURLs(urls []string, depth int, priority float64) int {
 		}
 	}
 	s.seenMu.Unlock()
+	if added > 0 {
+		s.pendingApprox.Add(int64(added))
+	}
 	return added
 }
 
@@ -388,6 +422,7 @@ func (s *Store) PopFrontierBatch(limit int) []FrontierItem {
 		_, _ = tx.Exec(`UPDATE frontier SET status = 'crawling', updated_at = ? WHERE url_hash = ?`, now, it.URLHash)
 	}
 	_ = tx.Commit()
+	s.pendingApprox.Add(-int64(len(picked)))
 	return picked
 }
 
@@ -667,11 +702,13 @@ func (s *Store) IndexDocument(in IndexedDocInput) (int64, error) {
 	}
 
 	// Decide whether to immediately index into Tier 2 SSD hot_postings:
-	// - Always index title/URL/heading terms + hot seed docs + already-hot terms into SSD!
-	// - Full body postings for non-hot docs live on the 1.1 TB HDD shards and get promoted to SSD when queried!
+	// - Full body postings on SSD ONLY for hot docs (top 20k) or while corpus <= 20k!
+	// - For cold docs (> 20k), keep ONLY lightweight title & URL postings on SSD;
+	//   all body & heading postings live permanently on the 1.1 TB HDD cold shards
+	//   and auto-promote to SSD + RAM when queried!
 	var docCount int64
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM docs`).Scan(&docCount)
-	putAllInHotSSD := isHot == 1 || docCount <= 50000 // keep first 50k pages super hot on SSD too!
+	putAllInHotSSD := isHot == 1 || docCount <= maxSSDHotDocs
 
 	tx, txErr := s.db.Begin()
 	if txErr == nil {
@@ -689,9 +726,7 @@ func (s *Store) IndexDocument(in IndexedDocInput) (int64, error) {
 				docLenU32 = 1
 			}
 			for t, f := range merged {
-				// Always keep title, URL, and heading terms on SSD for fast navigation/topic lookup,
-				// plus full body terms when doc is hot or within the SSD hot window.
-				if putAllInHotSSD || f[0] > 0 || f[1] > 0 || f[2] > 0 {
+				if putAllInHotSSD || f[0] > 0 || f[1] > 0 {
 					_, _ = stmt.Exec(t, docID, f[0], f[1], f[2], f[3], docLenU32)
 					if termStmt != nil {
 						_, _ = termStmt.Exec(t, now)
@@ -1370,13 +1405,145 @@ func (s *Store) RecomputePageRankAndHotTier() (int, error) {
 		_, _ = stmt.Exec(val, val, id)
 	}
 	_ = stmt.Close()
-	// Mark top 50,000 docs by PageRank/hot_score as SSD-HOT
+	// Mark top maxSSDHotDocs (20,000) docs by PageRank/hot_score as SSD-HOT
 	_, _ = tx.Exec(`UPDATE docs SET is_hot = 0`)
-	_, _ = tx.Exec(`UPDATE docs SET is_hot = 1 WHERE id IN (SELECT id FROM docs ORDER BY hot_score DESC LIMIT 50000)`)
+	_, _ = tx.Exec(`UPDATE docs SET is_hot = 1 WHERE id IN (SELECT id FROM docs ORDER BY hot_score DESC LIMIT ?)`, maxSSDHotDocs)
 	_ = tx.Commit()
 	s.writeMu.Unlock()
 
 	return n, nil
+}
+
+// EvictColdSSDTier enforces strict Tier 2 SSD storage budgets so hot.db stays bounded (~1-2 GB)
+// forever while the 1.1 TB HDD cold archive absorbs unlimited corpus growth:
+// 1. Prunes frontier pending queue back to maxFrontierPending (300k) and removes stale done/error rows.
+// 2. Evicts cold, unqueried postings from SSD hot_postings (already safely archived on HDD cold shards!).
+// 3. Reclaims freed SQLite pages back to the OS via incremental_vacuum + WAL truncate checkpoint.
+func (s *Store) EvictColdSSDTier() (evictedPostings int64, prunedFrontier int64) {
+	now := time.Now().Unix()
+
+	// 1. Prune frontier (keep top maxFrontierPending pending URLs + drop stale completed/error entries)
+	var pending int64
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM frontier WHERE status = 'pending'`).Scan(&pending)
+	s.pendingApprox.Store(pending)
+
+	s.writeMu.Lock()
+	if res, err := s.db.Exec(
+		`DELETE FROM frontier WHERE status IN ('error', 'disallowed') AND updated_at < ?`,
+		now-6*3600,
+	); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			prunedFrontier += n
+		}
+	}
+	if res, err := s.db.Exec(
+		`DELETE FROM frontier WHERE status = 'done' AND updated_at < ?`,
+		now-24*3600,
+	); err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			prunedFrontier += n
+		}
+	}
+	if pending > maxFrontierPending {
+		excess := pending - maxFrontierPending
+		if excess > 150000 {
+			excess = 150000 // bounded batch per cycle so locks stay short
+		}
+		if res, err := s.db.Exec(
+			`DELETE FROM frontier WHERE url_hash IN (
+				SELECT url_hash FROM frontier WHERE status = 'pending'
+				ORDER BY priority ASC, discovered_at DESC
+				LIMIT ?
+			)`,
+			excess,
+		); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				prunedFrontier += n
+				s.pendingApprox.Add(-n)
+			}
+		}
+	}
+	s.writeMu.Unlock()
+
+	// 2. Evict cold SSD hot_postings & hot_terms when over budget (100% lossless: HDD shards hold everything!)
+	var totalPostings, totalTerms int64
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM hot_postings`).Scan(&totalPostings)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM hot_terms`).Scan(&totalTerms)
+
+	if totalPostings > maxSSDHotPostings || totalTerms > maxSSDHotTerms {
+		// Pick coldest, never-queried terms (starting with low-df hapax/junk terms, then oldest promoted)
+		var coldTerms []string
+		rows, err := s.db.Query(
+			`SELECT term FROM hot_terms
+			 WHERE query_hits = 0
+			 ORDER BY doc_freq ASC, promoted_at ASC
+			 LIMIT 40000`,
+		)
+		if err == nil {
+			for rows.Next() {
+				var t string
+				if rows.Scan(&t) == nil {
+					coldTerms = append(coldTerms, t)
+				}
+			}
+			rows.Close()
+		}
+
+		if len(coldTerms) > 0 {
+			s.writeMu.Lock()
+			tx, err := s.db.Begin()
+			if err == nil {
+				delPost, _ := tx.Prepare(`DELETE FROM hot_postings WHERE term = ? AND title_tf = 0 AND url_tf = 0`)
+				delAllPost, _ := tx.Prepare(`DELETE FROM hot_postings WHERE term = ?`)
+				delTerm, _ := tx.Prepare(`DELETE FROM hot_terms WHERE term = ? AND query_hits = 0`)
+				overTerms := totalTerms > maxSSDHotTerms
+				for _, t := range coldTerms {
+					// If we're way over term budget, evict the entire cold term from SSD (HDD still serves it!);
+					// otherwise keep tiny title/url hits and only evict heavy body-only postings.
+					if overTerms && delAllPost != nil {
+						if res, err := delAllPost.Exec(t); err == nil {
+							if n, _ := res.RowsAffected(); n > 0 {
+								evictedPostings += n
+							}
+						}
+						if delTerm != nil {
+							_, _ = delTerm.Exec(t)
+						}
+					} else if delPost != nil {
+						if res, err := delPost.Exec(t); err == nil {
+							if n, _ := res.RowsAffected(); n > 0 {
+								evictedPostings += n
+							}
+						}
+					}
+					s.Cache.InvalidateHotTerm(t)
+				}
+				if delPost != nil {
+					_ = delPost.Close()
+				}
+				if delAllPost != nil {
+					_ = delAllPost.Close()
+				}
+				if delTerm != nil {
+					_ = delTerm.Close()
+				}
+				_ = tx.Commit()
+			}
+			s.writeMu.Unlock()
+		}
+	}
+
+	// 3. Reclaim freed SQLite pages back to the SSD & truncate WAL
+	if evictedPostings > 0 || prunedFrontier > 0 {
+		s.ssdEvictedPostings.Add(evictedPostings)
+		s.frontierPruned.Add(prunedFrontier)
+		s.writeMu.Lock()
+		_, _ = s.db.Exec(`PRAGMA incremental_vacuum(20000)`)
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		s.writeMu.Unlock()
+	}
+
+	return evictedPostings, prunedFrontier
 }
 
 type HotTopic struct {
@@ -1391,11 +1558,13 @@ type DomainStat struct {
 }
 
 type EngineStats struct {
-	IndexedDocs     int64        `json:"indexedDocs"`
-	HotSSDDocs      int64        `json:"hotSsdDocs"`
-	HotSSDPostings  int64        `json:"hotSsdPostings"`
-	HotTerms        int64        `json:"hotTerms"`
-	FrontierPending int64        `json:"frontierPending"`
+	IndexedDocs        int64        `json:"indexedDocs"`
+	HotSSDDocs         int64        `json:"hotSsdDocs"`
+	HotSSDPostings     int64        `json:"hotSsdPostings"`
+	HotTerms           int64        `json:"hotTerms"`
+	SSDEvictedPostings int64        `json:"ssdEvictedPostings"`
+	FrontierPruned     int64        `json:"frontierPruned"`
+	FrontierPending    int64        `json:"frontierPending"`
 	FrontierDone    int64        `json:"frontierDone"`
 	FrontierErrors  int64        `json:"frontierErrors"`
 	UniqueDomains   int64        `json:"uniqueDomains"`
@@ -1449,6 +1618,8 @@ func (s *Store) Stats() EngineStats {
 
 	st.Cache = s.Cache.Stats()
 	st.HDD = s.HDD.Stats()
+	st.SSDEvictedPostings = s.ssdEvictedPostings.Load()
+	st.FrontierPruned = s.frontierPruned.Load()
 	return st
 }
 
