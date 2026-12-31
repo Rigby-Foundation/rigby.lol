@@ -28,7 +28,9 @@
     "dev:chess": "turbo run dev --filter=@rigby/chess",
     "dev:map": "turbo run dev --filter=@rigby/maps",
     "dev:id": "turbo run dev --filter=@rigby/id",
-    "dev:search": "turbo run dev --filter=@rigby/search"
+    "dev:search": "turbo run dev --filter=@rigby/search",
+    "dev:notes": "turbo run dev --filter=@rigby/notes",
+    "dev:meet": "turbo run dev --filter=@rigby/meet"
   },
   "devDependencies": {
     "turbo": "^2.7.4",

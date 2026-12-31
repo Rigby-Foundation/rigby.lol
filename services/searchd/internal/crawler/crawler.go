@@ -29,6 +29,8 @@ var StarterSeeds = []string{
 	"https://mail.rigby.lol/",
 	"https://maps.rigby.lol/",
 	"https://search.rigby.lol/",
+	"https://notes.rigby.lol/",
+	"https://meet.rigby.lol/",
 	"https://rigbyhost.com/",
 	"https://github.com/Rigby-Foundation",
 

@@ -4,19 +4,29 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Cpu,
   Database,
   ExternalLink,
   Globe,
   HardDrive,
   Search,
+  Sparkles,
   Star,
+  Zap,
 } from "lucide-react";
 import { Button } from "@rigby/ui/components/button";
 import { Input } from "@rigby/ui/components/input";
 import { RigbyLogo } from "@rigby/ui/components/rigby-logo";
+import { resolveBang } from "@/lib/bangs";
+import {
+  computeLocalInstantAnswer,
+  needsServerInstantAnswer,
+  type InstantAnswer,
+} from "@/lib/instant";
 import { useRigbySearch } from "./search-shell";
 
 interface RichFAQItem {
@@ -160,6 +170,10 @@ export function SearchClient() {
   const [data, setData] = React.useState<SearchResponse | null>(null);
   const [error, setError] = React.useState("");
   const [quickStats, setQuickStats] = React.useState<QuickStats | null>(null);
+  const [instant, setInstant] = React.useState<InstantAnswer | null>(null);
+  const [copiedInstant, setCopiedInstant] = React.useState(false);
+
+  const activeBang = React.useMemo(() => resolveBang(input), [input]);
 
   React.useEffect(() => {
     setInput(urlQuery);
@@ -177,10 +191,33 @@ export function SearchClient() {
   React.useEffect(() => {
     if (!urlQuery.trim()) {
       setData(null);
+      setInstant(null);
       setError("");
       return;
     }
+
+    // Handle !bangs directly (including from browser OpenSearch omnibox!)
+    const bangMatch = resolveBang(urlQuery);
+    if (bangMatch) {
+      window.location.replace(bangMatch.targetUrl);
+      return;
+    }
+
+    // Compute local instant answer immediately (calc, units, color, uuid, password, unix)
+    const localAns = computeLocalInstantAnswer(urlQuery);
+    setInstant(localAns);
+    setCopiedInstant(false);
+
     let active = true;
+    if (!localAns && needsServerInstantAnswer(urlQuery)) {
+      fetch(`/api/instant?q=${encodeURIComponent(urlQuery)}`, { cache: "no-store" })
+        .then((r) => r.json())
+        .then((d) => {
+          if (active && d && d.primary) setInstant(d);
+        })
+        .catch(() => {});
+    }
+
     setLoading(true);
     setError("");
     fetch(
@@ -208,6 +245,11 @@ export function SearchClient() {
     const trimmed = q.trim();
     if (!trimmed) {
       router.push("/");
+      return;
+    }
+    const bangMatch = resolveBang(trimmed);
+    if (bangMatch) {
+      window.location.href = bangMatch.targetUrl;
       return;
     }
     const params = new URLSearchParams({ q: trimmed });
@@ -254,12 +296,18 @@ export function SearchClient() {
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
                   lang === "ru"
-                    ? 'Поиск по вебу... (site:rigby.lol, "фраза", -минус)'
-                    : 'Search the independent index... (site:rigby.lol, "phrase", -exclude)'
+                    ? 'Поиск... (!gh, !w, !yt, 2^16, 100 km to mi, dns rigby.lol)'
+                    : 'Search... (!gh, !w, !arch, 2^16, 100 km to mi, dns rigby.lol)'
                 }
                 autoFocus
-                className="h-12 pl-10 pr-4 text-sm sm:text-base bg-[#0c0c0f] border-white/15 focus-visible:border-white/35"
+                className="h-12 pl-10 pr-28 text-sm sm:text-base bg-[#0c0c0f] border-white/15 focus-visible:border-white/35"
               />
+              {activeBang && (
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-md border border-[#FF5A1F]/40 bg-[#FF5A1F]/15 px-2 py-0.5 font-mono text-[11px] text-[#FF5A1F]">
+                  <Zap className="h-3 w-3" />
+                  {activeBang.bang.name}
+                </span>
+              )}
             </div>
             <Button type="submit" variant="brand" size="lg" className="h-12 px-6">
               {lang === "ru" ? "Найти" : "Search"}
@@ -308,6 +356,26 @@ export function SearchClient() {
   // RESULTS VIEW
   const totalPages = data ? Math.max(1, Math.ceil(data.totalHits / data.perPage)) : 1;
 
+  // Pick a clean Knowledge Panel entity when top results include Wikipedia or a rich canonical root hit
+  const knowledgeHit = React.useMemo(() => {
+    if (!data?.results?.length || urlPage !== 1) return null;
+    const top = data.results.slice(0, 4);
+    const wiki = top.find((r) => r.host.endsWith("wikipedia.org") && r.snippet && r.snippet.length >= 60);
+    const richRoot = top[0] && (top[0].rich?.ogImage || top[0].schemaType || top[0].siteName) && top[0].snippet.length >= 40
+      ? top[0]
+      : null;
+    if (richRoot && richRoot.score >= 120) return richRoot;
+    return wiki || richRoot || null;
+  }, [data, urlPage]);
+
+  const copyInstantValue = () => {
+    if (!instant) return;
+    navigator.clipboard?.writeText(instant.primary).then(() => {
+      setCopiedInstant(true);
+      setTimeout(() => setCopiedInstant(false), 1500);
+    }).catch(() => {});
+  };
+
   return (
     <div className="space-y-6">
       {/* Compact Search Bar */}
@@ -323,14 +391,70 @@ export function SearchClient() {
           <Input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Search..."
-            className="h-10 pl-10 bg-[#0c0c0f] border-white/15"
+            placeholder="Search... (!gh, !w, !yt, 2^16, dns rigby.lol)"
+            className="h-10 pl-10 pr-28 bg-[#0c0c0f] border-white/15"
           />
+          {activeBang && (
+            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded border border-[#FF5A1F]/40 bg-[#FF5A1F]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#FF5A1F]">
+              <Zap className="h-2.5 w-2.5" />
+              {activeBang.bang.name}
+            </span>
+          )}
         </div>
         <Button type="submit" variant="brand" className="h-10 px-5">
           {lang === "ru" ? "Найти" : "Search"}
         </Button>
       </form>
+
+      {/* Instant Answer Card (Calculator / Units / Color / DNS / IP / UUID / Timestamp) */}
+      {instant && (
+        <div className="max-w-3xl rounded-xl border border-[#FF5A1F]/25 bg-[#0c0c0f] p-4 sm:p-5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-[#FF5A1F]">
+              <Sparkles className="h-3.5 w-3.5" />
+              {instant.label}
+            </span>
+            <button
+              type="button"
+              onClick={copyInstantValue}
+              className="inline-flex items-center gap-1 rounded-md border border-white/10 px-2 py-1 font-mono text-[11px] text-zinc-400 hover:text-white hover:border-white/25 transition-colors cursor-pointer"
+            >
+              {copiedInstant ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              <span>{copiedInstant ? "Copied" : "Copy"}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3">
+            {instant.swatch && (
+              <span
+                className="h-10 w-10 rounded-lg border border-white/20 shrink-0"
+                style={{ backgroundColor: instant.swatch }}
+              />
+            )}
+            <div className="min-w-0">
+              <div className="font-mono text-xl sm:text-2xl font-semibold text-white break-all">
+                {instant.primary}
+              </div>
+              {instant.secondary && (
+                <div className="font-mono text-xs text-zinc-400 mt-0.5 truncate">
+                  {instant.secondary}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {instant.details && instant.details.length > 0 && (
+            <div className="grid sm:grid-cols-2 gap-2 pt-2 border-t border-white/[0.06]">
+              {instant.details.map((row) => (
+                <div key={row.k} className="flex items-baseline gap-2 font-mono text-xs">
+                  <span className="text-zinc-500 shrink-0 w-12">{row.k}</span>
+                  <span className="text-zinc-200 break-all">{row.v}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Result Count */}
       {data && !loading && (
@@ -370,7 +494,8 @@ export function SearchClient() {
       )}
 
       {data && !loading && data.results.length > 0 && (
-        <div className="max-w-3xl space-y-5">
+        <div className="grid lg:grid-cols-[minmax(0,48rem)_20rem] gap-8 items-start">
+        <div className="space-y-5 min-w-0">
           {data.results.map((hit) => {
             const rich = hit.rich;
             const dateLabel = formatPublishedDate(hit.publishedAt || rich?.publishedAt);
@@ -502,6 +627,72 @@ export function SearchClient() {
               </Button>
             </div>
           )}
+        </div>
+
+        {/* Knowledge Panel (Schema.org / OpenGraph / Wikipedia entity card) */}
+        {knowledgeHit && (
+          <aside className="rounded-xl border border-white/[0.08] bg-[#0c0c0f] overflow-hidden">
+            {knowledgeHit.rich?.ogImage && (
+              <div className="aspect-[16/9] w-full bg-[#111115] border-b border-white/[0.06] overflow-hidden">
+                <img
+                  src={knowledgeHit.rich.ogImage}
+                  alt=""
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    (e.currentTarget.parentElement as HTMLElement).style.display = "none";
+                  }}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            )}
+            <div className="p-4 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <ResultFavicon src={knowledgeHit.favicon} host={knowledgeHit.host} />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-white leading-snug">
+                    {knowledgeHit.siteName || knowledgeHit.title}
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                    <span className="font-mono text-[11px] text-zinc-500 truncate">
+                      {knowledgeHit.host}
+                    </span>
+                    {knowledgeHit.schemaType && (
+                      <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                        {knowledgeHit.schemaType}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {!knowledgeHit.noSnippet && knowledgeHit.snippet && (
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  {knowledgeHit.snippet}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06]">
+                <a
+                  href={knowledgeHit.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/[0.04] hover:border-white/30 px-2.5 py-1 text-xs text-white transition-colors"
+                >
+                  <span>Official page</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => submitQuery(`site:${knowledgeHit.host}`, 1)}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] hover:border-white/25 px-2.5 py-1 font-mono text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                >
+                  site:{knowledgeHit.host}
+                </button>
+              </div>
+            </div>
+          </aside>
+        )}
         </div>
       )}
     </div>

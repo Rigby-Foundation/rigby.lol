@@ -31,6 +31,14 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`dark ${manrope.variable} ${jetbrainsMono.variable}`}>
+      <head>
+        <link
+          rel="search"
+          type="application/opensearchdescription+xml"
+          title="RigbySearch"
+          href="/opensearch.xml"
+        />
+      </head>
       <body className="font-sans">
         <SearchShell>{children}</SearchShell>
       </body>

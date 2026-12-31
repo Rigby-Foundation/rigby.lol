@@ -13,6 +13,8 @@ COPY apps/chess/package.json apps/chess/
 COPY apps/map/package.json apps/map/
 COPY apps/id/package.json apps/id/
 COPY apps/search/package.json apps/search/
+COPY apps/notes/package.json apps/notes/
+COPY apps/meet/package.json apps/meet/
 
 RUN bun install
 

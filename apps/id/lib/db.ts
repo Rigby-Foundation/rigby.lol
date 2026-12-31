@@ -90,6 +90,26 @@ const FIRST_PARTY_CLIENTS = [
       "http://localhost:3006/api/auth/rigby/callback",
     ],
   },
+  {
+    client_id: "rigby-notes",
+    name: "Rigby Notes",
+    description: "Zero-knowledge AES-256-GCM encrypted collaborative Markdown workspace.",
+    homepage_url: "https://notes.rigby.lol",
+    redirect_uris: [
+      "https://notes.rigby.lol/api/auth/rigby/callback",
+      "http://localhost:3007/api/auth/rigby/callback",
+    ],
+  },
+  {
+    client_id: "rigby-meet",
+    name: "Rigby Meet",
+    description: "Peer-to-peer WebRTC voice, video, and screen-sharing rooms with zero recording.",
+    homepage_url: "https://meet.rigby.lol",
+    redirect_uris: [
+      "https://meet.rigby.lol/api/auth/rigby/callback",
+      "http://localhost:3008/api/auth/rigby/callback",
+    ],
+  },
 ];
 
 async function initSchema(pool: Pool): Promise<void> {

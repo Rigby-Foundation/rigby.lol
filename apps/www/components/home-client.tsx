@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Cpu,
   Crown,
+  FileText,
   Flag,
   Globe,
   Mail,
@@ -14,6 +15,7 @@ import {
   Shield,
   ShieldCheck,
   Upload,
+  Video,
   Zap,
 } from "lucide-react";
 import { Button } from "@rigby/ui/components/button";
@@ -49,6 +51,12 @@ const DICT: Record<Lang, Record<string, string>> = {
     search_desc:
       "Independent from-scratch web search engine with its own polite crawler, BM25F + PageRank index, and 3-tier RAM/SSD/HDD storage.",
     open_search: "Open Search ↗",
+    meet_desc:
+      "Peer-to-peer WebRTC voice, video, and screen-sharing rooms with DTLS-SRTP encryption, live chat, and zero server recording.",
+    open_meet: "Open Meet ↗",
+    notes_desc:
+      "Zero-knowledge AES-256-GCM encrypted collaborative Markdown docs with live WebSocket sync and URL-fragment keys.",
+    open_notes: "Open Notes ↗",
     drop_desc:
       "Zero-knowledge encrypted text and temporary file drops (AES-256-GCM in browser) plus instant WebRTC P2P transfers.",
     chess_desc:
@@ -125,6 +133,12 @@ const DICT: Record<Lang, Record<string, string>> = {
     search_desc:
       "Независимый веб-поисковик с нуля: собственный краулер, индекс BM25F + PageRank и 3-уровневое хранилище RAM / SSD / HDD.",
     open_search: "Открыть Поиск ↗",
+    meet_desc:
+      "P2P-комнаты голосовой, видеосвязи и демонстрации экрана на WebRTC с шифрованием DTLS-SRTP, чатом и без записи на сервере.",
+    open_meet: "Открыть Meet ↗",
+    notes_desc:
+      "Шифрованные совместные Markdown-документы (AES-256-GCM в браузере) с живой синхронизацией по WebSocket и ключом в URL.",
+    open_notes: "Открыть Notes ↗",
     drop_desc:
       "Шифрованный обмен текстом и временными файлами (AES-256-GCM в браузере) плюс мгновенная P2P-передача через WebRTC.",
     chess_desc:
@@ -270,6 +284,22 @@ export function HomeClient() {
       title: "Rigby Maps",
       desc: t.maps_desc,
       cta: t.open_maps,
+    },
+    {
+      href: "https://meet.rigby.lol",
+      icon: Video,
+      tag: "meet.rigby.lol",
+      title: "Rigby Meet",
+      desc: t.meet_desc,
+      cta: t.open_meet,
+    },
+    {
+      href: "https://notes.rigby.lol",
+      icon: FileText,
+      tag: "notes.rigby.lol",
+      title: "Rigby Notes",
+      desc: t.notes_desc,
+      cta: t.open_notes,
     },
     {
       href: "https://github.com/Rigby-Foundation/sic",

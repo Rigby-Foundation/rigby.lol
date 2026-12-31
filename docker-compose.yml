@@ -161,6 +161,45 @@ services:
       - RIGBY_ID_INTERNAL_URL=http://rigby-id:3000
       - RIGBY_ID_CLIENT_ID=rigby-search
 
+  rigby-notes:
+    build:
+      context: .
+      dockerfile: apps/notes/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - rigby-id
+    ports:
+      - "${NOTES_PORT:-3007}:3000"
+      - "${NOTES_WS_PORT:-8095}:8095"
+    environment:
+      - PORT=3000
+      - WS_PORT=8095
+      - DATA_DIR=/data
+      - SESSION_SECRET=${NOTES_SESSION_SECRET:-change_me_notes_session_secret}
+      - RIGBY_ID_ISSUER=${RIGBY_ID_ISSUER:-http://localhost:3005}
+      - RIGBY_ID_INTERNAL_URL=http://rigby-id:3000
+      - RIGBY_ID_CLIENT_ID=rigby-notes
+    volumes:
+      - notes_data:/data
+
+  rigby-meet:
+    build:
+      context: .
+      dockerfile: apps/meet/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - rigby-id
+    ports:
+      - "${MEET_PORT:-3008}:3000"
+      - "${MEET_WS_PORT:-8096}:8096"
+    environment:
+      - PORT=3000
+      - WS_PORT=8096
+      - SESSION_SECRET=${MEET_SESSION_SECRET:-change_me_meet_session_secret}
+      - RIGBY_ID_ISSUER=${RIGBY_ID_ISSUER:-http://localhost:3005}
+      - RIGBY_ID_INTERNAL_URL=http://rigby-id:3000
+      - RIGBY_ID_CLIENT_ID=rigby-meet
+
 volumes:
   id_pgdata:
   drop_data:
@@ -168,3 +207,4 @@ volumes:
   chess_pgdata:
   search_ssd:
   search_hdd:
+  notes_data:
