@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import {
   Bot,
+  Cpu,
   Fingerprint,
   KeyRound,
   LogOut,
@@ -266,6 +267,7 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
   const navItems = [
     { href: "/", labelEn: "Play", labelRu: "Играть", icon: Swords },
     { href: "/bots", labelEn: "Bots", labelRu: "Боты", icon: Bot },
+    { href: "/ai", labelEn: "vs AI", labelRu: "ИИ (LLM)", icon: Cpu },
     { href: "/puzzles", labelEn: "Puzzles", labelRu: "Задачи", icon: Puzzle },
     { href: "/review", labelEn: "Review", labelRu: "Разбор", icon: SearchCheck },
     { href: "/fairplay", labelEn: "FairPlay", labelRu: "Античит", icon: ShieldCheck },
