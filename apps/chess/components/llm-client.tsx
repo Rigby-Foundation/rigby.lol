@@ -15,6 +15,7 @@ import {
   SearchCheck,
   Sparkles,
   Undo2,
+  Zap,
 } from "lucide-react";
 import { Badge } from "@rigby/ui/components/badge";
 import { Button } from "@rigby/ui/components/button";
@@ -30,8 +31,11 @@ import {
   SelectValue,
 } from "@rigby/ui/components/select";
 import {
+  applyInsaneMove,
   buildChessSystemPrompt,
   buildChessUserPrompt,
+  buildInsaneSystemPrompt,
+  buildInsaneUserPrompt,
   fetchLocalBrowserLlm,
   isLocalBrowserUrl,
   LLM_PROVIDERS,
@@ -42,7 +46,7 @@ import {
 } from "@/lib/llm-chess";
 import { BOARD_THEMES, nextBoardTheme } from "@/lib/settings";
 import { playChessSound } from "@/lib/sounds";
-import { ChessBoard, type PremoveSpec } from "./chess-board";
+import { type BoardArrow, ChessBoard, type PremoveSpec } from "./chess-board";
 import { useChessPlatform } from "./platform-shell";
 
 interface MoveLogEntry {
@@ -52,6 +56,7 @@ interface MoveLogEntry {
   comment?: string;
   retries?: number;
   latencyMs?: number;
+  cheatBadge?: string;
 }
 
 const SESSION_CONFIG_KEY = "rigby_chess_llm_cfg_v1";
@@ -67,11 +72,14 @@ export function LlmClient() {
     personality: "gm",
     temperature: 0.35,
     ollamaThink: false,
+    insaneMode: false,
   });
   const [rememberSession, setRememberSession] = React.useState(true);
   const [playerColor, setPlayerColor] = React.useState<Color>("w");
 
   const chessRef = React.useRef<Chess>(new Chess());
+  const fenStackRef = React.useRef<string[]>([new Chess().fen()]);
+  const plyCountRef = React.useRef(0);
   const [fen, setFen] = React.useState(chessRef.current.fen());
   const [moves, setMoves] = React.useState<{ san: string; from: Square; to: Square }[]>([]);
   const [log, setLog] = React.useState<MoveLogEntry[]>([]);
@@ -84,6 +92,11 @@ export function LlmClient() {
 
   const [aiError, setAiError] = React.useState<string | null>(null);
   const [latestComment, setLatestComment] = React.useState<string | null>(null);
+  const [chaosBanner, setChaosBanner] = React.useState<string | null>(null);
+  const [chaosArrow, setChaosArrow] = React.useState<BoardArrow | null>(null);
+  const [cheatsTotal, setCheatsTotal] = React.useState(0);
+  const cheatsTotalRef = React.useRef(0);
+  cheatsTotalRef.current = cheatsTotal;
   const [illegalRetriesTotal, setIllegalRetriesTotal] = React.useState(0);
   const [lastLatencyMs, setLastLatencyMs] = React.useState<number | null>(null);
   const [testingConn, setTestingConn] = React.useState(false);
@@ -179,6 +192,8 @@ export function LlmClient() {
 
   const saveCompletedAiGame = React.useCallback(
     async (result: string, termination: string) => {
+      // Games with reality-warping cheats don't have standard PGNs for Stockfish review
+      if (cheatsTotalRef.current > 0) return;
       const c = chessRef.current;
       if (c.history().length < 2) return;
       const aiLabel = `AI: ${config.model || config.provider}`;
@@ -253,74 +268,180 @@ export function LlmClient() {
 
     try {
       const currentFen = c.fen();
+      const aiColor: Color = c.turn();
       const legalMoves = c.moves();
-      const sideToMove = c.turn() === "w" ? "White" : "Black";
-      const systemPrompt = buildChessSystemPrompt(config.personality, lang);
+      const sideToMove = aiColor === "w" ? "White" : "Black";
+      const recentPgn = moves.map((m) => m.san).join(" ");
 
-      let chosenMove = null;
+      let appliedSan = "";
+      let appliedFrom: Square = "e2";
+      let appliedTo: Square = "e4";
+      let appliedCaptured = false;
       let chosenComment = "";
+      let cheatBadge: string | undefined;
       let retries = 0;
-      let retryFeedback: string | undefined;
 
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (gameSessionRef.current !== sessionToken) return;
-        const userPrompt = buildChessUserPrompt({
+      if (config.insaneMode) {
+        const insaneSys = buildInsaneSystemPrompt(config.personality, lang);
+        const insaneUser = buildInsaneUserPrompt({
           fen: currentFen,
-          pgn: c.history().join(" "),
+          pgn: recentPgn,
           sideToMove,
           legalSanMoves: legalMoves,
-          retryFeedback,
         });
-        const rawText = await callProviderOnce(systemPrompt, userPrompt);
-        const resolved = resolveLlmMove(rawText, currentFen);
-        if (resolved.move) {
-          chosenMove = resolved.move;
-          chosenComment = resolved.comment;
-          break;
+
+        let insaneOutcome = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (gameSessionRef.current !== sessionToken) return;
+          const rawText = await callProviderOnce(insaneSys, insaneUser);
+          insaneOutcome = applyInsaneMove(rawText, currentFen, aiColor);
+          if (insaneOutcome) break;
+          // If it tried something invalid (e.g. ignoring check), try parsing a normal move from it
+          const normalTry = resolveLlmMove(rawText, currentFen);
+          if (normalTry.move) {
+            const moved = c.move({
+              from: normalTry.move.from,
+              to: normalTry.move.to,
+              promotion: normalTry.move.promotion,
+            });
+            insaneOutcome = {
+              ok: true,
+              isCheat: false,
+              actionType: "normal" as const,
+              label: moved.san,
+              comment: normalTry.comment,
+              nextFen: c.fen(),
+              from: moved.from,
+              to: moved.to,
+              captured: Boolean(moved.captured),
+              rawCandidate: moved.san,
+            };
+            break;
+          }
+          retries++;
         }
-        retries++;
-        retryFeedback = `Your previous answer "${resolved.rawCandidate}" is NOT a legal move. Pick strictly one exact string from: ${legalMoves.join(", ")}`;
+
+        if (gameSessionRef.current !== sessionToken) return;
+
+        if (!insaneOutcome) {
+          const allVerbose = c.moves({ verbose: true });
+          const fallback = allVerbose[Math.floor(Math.random() * allVerbose.length)];
+          const moved = c.move({
+            from: fallback.from,
+            to: fallback.to,
+            promotion: fallback.promotion,
+          });
+          appliedSan = moved.san;
+          appliedFrom = moved.from;
+          appliedTo = moved.to;
+          appliedCaptured = Boolean(moved.captured);
+          chosenComment =
+            lang === "ru"
+              ? "(Реальность дала сбой — сыгран случайный ход)"
+              : "(Reality glitch — played fallback move)";
+          setChaosBanner(null);
+          setChaosArrow(null);
+        } else {
+          chessRef.current = new Chess(insaneOutcome.nextFen, { skipValidation: true });
+          appliedSan = insaneOutcome.label;
+          appliedFrom = insaneOutcome.from;
+          appliedTo = insaneOutcome.to;
+          appliedCaptured = Boolean(insaneOutcome.captured);
+          chosenComment = insaneOutcome.comment;
+          cheatBadge = insaneOutcome.cheatBadge;
+          if (insaneOutcome.isCheat && insaneOutcome.cheatBadge) {
+            setCheatsTotal((n) => n + 1);
+            setChaosBanner(insaneOutcome.cheatBadge);
+            setChaosArrow(
+              insaneOutcome.from !== insaneOutcome.to
+                ? {
+                    from: insaneOutcome.from,
+                    to: insaneOutcome.to,
+                    color: "#c084fc",
+                    opacity: 0.9,
+                  }
+                : null
+            );
+          } else {
+            setChaosBanner(null);
+            setChaosArrow(null);
+          }
+        }
+      } else {
+        setChaosBanner(null);
+        setChaosArrow(null);
+        const systemPrompt = buildChessSystemPrompt(config.personality, lang);
+        let chosenMove = null;
+        let retryFeedback: string | undefined;
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (gameSessionRef.current !== sessionToken) return;
+          const userPrompt = buildChessUserPrompt({
+            fen: currentFen,
+            pgn: recentPgn,
+            sideToMove,
+            legalSanMoves: legalMoves,
+            retryFeedback,
+          });
+          const rawText = await callProviderOnce(systemPrompt, userPrompt);
+          const resolved = resolveLlmMove(rawText, currentFen);
+          if (resolved.move) {
+            chosenMove = resolved.move;
+            chosenComment = resolved.comment;
+            break;
+          }
+          retries++;
+          retryFeedback = `Your previous answer "${resolved.rawCandidate}" is NOT a legal move. Pick strictly one exact string from: ${legalMoves.join(", ")}`;
+        }
+
+        if (gameSessionRef.current !== sessionToken) return;
+
+        if (!chosenMove) {
+          const allVerbose = c.moves({ verbose: true });
+          chosenMove = allVerbose[Math.floor(Math.random() * allVerbose.length)];
+          chosenComment =
+            lang === "ru"
+              ? "(ИИ сделал 3 невозможных хода подряд — сыгран случайный легальный ход)"
+              : "(LLM hallucinated 3 illegal moves in a row — forced random legal fallback)";
+        }
+
+        const moved = c.move({
+          from: chosenMove.from,
+          to: chosenMove.to,
+          promotion: chosenMove.promotion,
+        });
+        appliedSan = moved.san;
+        appliedFrom = moved.from;
+        appliedTo = moved.to;
+        appliedCaptured = Boolean(moved.captured);
       }
-
-      if (gameSessionRef.current !== sessionToken) return;
-
-      if (!chosenMove) {
-        // After 3 illegal attempts, fall back to a random legal move so the game can continue (and flag it!)
-        const allVerbose = c.moves({ verbose: true });
-        chosenMove = allVerbose[Math.floor(Math.random() * allVerbose.length)];
-        chosenComment =
-          lang === "ru"
-            ? "(ИИ сделал 3 невозможных хода подряд — сыгран случайный легальный ход)"
-            : "(LLM hallucinated 3 illegal moves in a row — forced random legal fallback)";
-      }
-
-      const moved = c.move({
-        from: chosenMove.from,
-        to: chosenMove.to,
-        promotion: chosenMove.promotion,
-      });
 
       const latency = Date.now() - t0;
+      const updatedChess = chessRef.current;
+      plyCountRef.current += 1;
+      fenStackRef.current.push(updatedChess.fen());
+
       setLastLatencyMs(latency);
       if (retries > 0) setIllegalRetriesTotal((n) => n + retries);
       if (chosenComment) setLatestComment(chosenComment);
 
-      setFen(c.fen());
-      setMoves((prev) => [...prev, { san: moved.san, from: moved.from, to: moved.to }]);
+      setFen(updatedChess.fen());
+      setMoves((prev) => [...prev, { san: appliedSan, from: appliedFrom, to: appliedTo }]);
       setLog((prev) => [
         {
-          ply: c.history().length,
-          san: moved.san,
+          ply: plyCountRef.current,
+          san: appliedSan,
           by: "ai",
           comment: chosenComment || undefined,
           retries,
           latencyMs: latency,
+          cheatBadge,
         },
         ...prev,
       ]);
 
       playChessSound(
-        c.inCheck() ? "check" : moved.captured ? "capture" : "move",
+        updatedChess.inCheck() ? "check" : appliedCaptured || cheatBadge ? "capture" : "move",
         muted,
         settings.soundVolume
       );
@@ -330,22 +451,28 @@ export function LlmClient() {
 
       // Execute queued premove if still legal
       const pm = premoveRef.current;
-      if (pm && c.turn() === playerColor) {
+      if (pm && updatedChess.turn() === playerColor) {
         setPremove(null);
         try {
-          const pmResult = c.move({ from: pm.from, to: pm.to, promotion: pm.promotion || "q" });
+          const pmResult = updatedChess.move({
+            from: pm.from,
+            to: pm.to,
+            promotion: pm.promotion || "q",
+          });
           if (pmResult) {
-            setFen(c.fen());
+            plyCountRef.current += 1;
+            fenStackRef.current.push(updatedChess.fen());
+            setFen(updatedChess.fen());
             setMoves((prev) => [
               ...prev,
               { san: pmResult.san, from: pmResult.from, to: pmResult.to },
             ]);
             setLog((prev) => [
-              { ply: c.history().length, san: pmResult.san, by: "player" },
+              { ply: plyCountRef.current, san: pmResult.san, by: "player" },
               ...prev,
             ]);
             playChessSound(
-              c.inCheck() ? "check" : pmResult.captured ? "capture" : "move",
+              updatedChess.inCheck() ? "check" : pmResult.captured ? "capture" : "move",
               muted,
               settings.soundVolume
             );
@@ -365,8 +492,10 @@ export function LlmClient() {
   }, [
     callProviderOnce,
     checkGameOver,
+    config.insaneMode,
     config.personality,
     lang,
+    moves,
     muted,
     playerColor,
     settings.soundVolume,
@@ -389,6 +518,8 @@ export function LlmClient() {
 
     gameSessionRef.current += 1;
     chessRef.current = new Chess();
+    fenStackRef.current = [chessRef.current.fen()];
+    plyCountRef.current = 0;
     setPlayerColor(color);
     setFen(chessRef.current.fen());
     setMoves([]);
@@ -398,6 +529,9 @@ export function LlmClient() {
     setPremove(null);
     setAiError(null);
     setLatestComment(null);
+    setChaosBanner(null);
+    setChaosArrow(null);
+    setCheatsTotal(0);
     setIllegalRetriesTotal(0);
     setLastLatencyMs(null);
     setStarted(true);
@@ -414,9 +548,12 @@ export function LlmClient() {
     try {
       const moved = c.move({ from, to, promotion: promotion || "q" });
       if (!moved) return false;
+      plyCountRef.current += 1;
+      fenStackRef.current.push(c.fen());
+      setChaosArrow(null);
       setFen(c.fen());
       setMoves((prev) => [...prev, { san: moved.san, from: moved.from, to: moved.to }]);
-      setLog((prev) => [{ ply: c.history().length, san: moved.san, by: "player" }, ...prev]);
+      setLog((prev) => [{ ply: plyCountRef.current, san: moved.san, by: "player" }, ...prev]);
       playChessSound(
         c.inCheck() ? "check" : moved.captured ? "capture" : "move",
         muted,
@@ -432,14 +569,23 @@ export function LlmClient() {
   };
 
   const handleTakeback = () => {
-    const c = chessRef.current;
-    if (!started || status || thinking || c.history().length === 0) return;
-    c.undo();
-    if (c.turn() !== playerColor && c.history().length > 0) c.undo();
-    const hist = c.history({ verbose: true });
-    setFen(c.fen());
-    setMoves(hist.map((m) => ({ san: m.san, from: m.from, to: m.to })));
-    setLog((prev) => prev.filter((e) => e.ply <= hist.length));
+    if (!started || status || thinking || fenStackRef.current.length <= 1) return;
+    // Pop back to player's turn (usually 2 plies, or 1 if player moved last)
+    let pops = 1;
+    if (chessRef.current.turn() === playerColor && fenStackRef.current.length > 2) {
+      pops = 2;
+    }
+    for (let i = 0; i < pops && fenStackRef.current.length > 1; i++) {
+      fenStackRef.current.pop();
+      plyCountRef.current = Math.max(0, plyCountRef.current - 1);
+    }
+    const prevFen = fenStackRef.current[fenStackRef.current.length - 1];
+    chessRef.current = new Chess(prevFen, { skipValidation: true });
+    setFen(prevFen);
+    setMoves((prev) => prev.slice(0, plyCountRef.current));
+    setLog((prev) => prev.filter((e) => e.ply <= plyCountRef.current));
+    setChaosBanner(null);
+    setChaosArrow(null);
     setPremove(null);
   };
 
@@ -516,6 +662,11 @@ export function LlmClient() {
                 {(lastLatencyMs / 1000).toFixed(1)}s
               </span>
             )}
+            {cheatsTotal > 0 && (
+              <Badge variant="muted" className="font-mono text-[10px] text-purple-300 border-purple-500/40 bg-purple-500/15">
+                ⚡ {cheatsTotal} {lang === "ru" ? "читов" : cheatsTotal === 1 ? "cheat" : "cheats"}
+              </Badge>
+            )}
             {illegalRetriesTotal > 0 && (
               <Badge variant="muted" className="font-mono text-[10px] text-amber-300 border-amber-500/30">
                 {illegalRetriesTotal} {lang === "ru" ? "невозм." : "illegal"}
@@ -536,6 +687,14 @@ export function LlmClient() {
           </Button>
         </div>
 
+        {/* Insane Mode Chaos Alert */}
+        {chaosBanner && (
+          <div className="flex items-center gap-2 rounded-xl border border-purple-500/40 bg-purple-500/15 px-3.5 py-2 text-xs font-mono font-semibold text-purple-200">
+            <Zap className="h-4 w-4 text-purple-300 shrink-0" />
+            <span>{chaosBanner}</span>
+          </div>
+        )}
+
         {/* Live AI Commentary Bubble */}
         {latestComment && (
           <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5 text-xs text-zinc-200">
@@ -548,6 +707,7 @@ export function LlmClient() {
           fen={fen}
           flipped={playerColor === "b"}
           lastMove={lastMove}
+          arrows={chaosArrow ? [chaosArrow] : []}
           interactive={started && !status && !thinking}
           playerColor={playerColor}
           allowPremoves={true}
@@ -760,6 +920,47 @@ export function LlmClient() {
                 </div>
               </div>
 
+              {/* Insane Mode Switch */}
+              <div
+                className={`rounded-xl border p-3 transition-colors ${
+                  config.insaneMode
+                    ? "border-purple-500/45 bg-purple-500/10"
+                    : "border-white/[0.08] bg-[#09090b]"
+                }`}
+              >
+                <label
+                  htmlFor="llm-insane-mode"
+                  className="flex items-start justify-between gap-3 cursor-pointer select-none"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <Zap
+                        className={`h-3.5 w-3.5 ${
+                          config.insaneMode ? "text-purple-400" : "text-zinc-500"
+                        }`}
+                      />
+                      <span>{lang === "ru" ? "Режим безумия (Insane Mode)" : "Insane Mode"}</span>
+                      {config.insaneMode && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-purple-500/25 text-purple-200 border border-purple-400/30">
+                          CHAOS ON
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-zinc-400 leading-relaxed">
+                      {lang === "ru"
+                        ? "ИИ может нарушать правила: спавнить ферзей из воздуха, телепортировать фигуры, перекрашивать ваши фигуры (Wololo!) и удалять их с доски."
+                        : "Unchains the AI to break chess rules: spawn pieces out of thin air, teleport through walls, convert your pieces to its color (Wololo!), promote anywhere, or nuke squares."}
+                    </p>
+                  </div>
+                  <Checkbox
+                    id="llm-insane-mode"
+                    checked={config.insaneMode}
+                    onCheckedChange={(v) => setConfig({ ...config, insaneMode: v === true })}
+                    className="mt-0.5"
+                  />
+                </label>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <label
                   htmlFor="llm-remember"
@@ -895,7 +1096,15 @@ export function LlmClient() {
                     className="rounded-lg border border-white/[0.06] bg-[#09090b] px-3 py-2 text-xs space-y-1"
                   >
                     <div className="flex items-center justify-between font-mono">
-                      <span className={entry.by === "ai" ? "text-[var(--brand,#FF5A1F)] font-semibold" : "text-zinc-300"}>
+                      <span
+                        className={
+                          entry.cheatBadge
+                            ? "text-purple-300 font-semibold"
+                            : entry.by === "ai"
+                              ? "text-[var(--brand,#FF5A1F)] font-semibold"
+                              : "text-zinc-300"
+                        }
+                      >
                         #{Math.ceil(entry.ply / 2)} {entry.by === "ai" ? config.model : "You"}: {entry.san}
                       </span>
                       <span className="text-[10px] text-zinc-500">
@@ -903,6 +1112,11 @@ export function LlmClient() {
                         {entry.retries ? ` · ${entry.retries} retry` : ""}
                       </span>
                     </div>
+                    {entry.cheatBadge && (
+                      <div className="text-[10px] font-mono text-purple-300/90">
+                        ⚡ {entry.cheatBadge}
+                      </div>
+                    )}
                     {entry.comment && (
                       <p className="text-[11px] text-zinc-400 leading-relaxed">{entry.comment}</p>
                     )}

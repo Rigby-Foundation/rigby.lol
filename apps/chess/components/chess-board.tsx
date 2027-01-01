@@ -230,7 +230,11 @@ export function ChessBoard({
     try {
       return new Chess(fen);
     } catch {
-      return new Chess();
+      try {
+        return new Chess(fen, { skipValidation: true });
+      } catch {
+        return new Chess();
+      }
     }
   }, [fen]);
 
