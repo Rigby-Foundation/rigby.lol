@@ -5,16 +5,20 @@ import Link from "next/link";
 import { Chess, type Color, type Square } from "chess.js";
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
   Cpu,
   Flag,
   MessageSquare,
+  Pause,
+  Play,
   PlugZap,
   RefreshCw,
   RotateCcw,
   SearchCheck,
   Sparkles,
   Undo2,
+  User,
   Zap,
 } from "lucide-react";
 import { Badge } from "@rigby/ui/components/badge";
@@ -52,12 +56,32 @@ import { useChessPlatform } from "./platform-shell";
 interface MoveLogEntry {
   ply: number;
   san: string;
-  by: "player" | "ai";
+  by: "player" | "ai" | "bot";
+  actorLabel?: string;
   comment?: string;
   retries?: number;
   latencyMs?: number;
   cheatBadge?: string;
 }
+
+interface StockfishOpponent {
+  id: string;
+  name: string;
+  elo: number;
+  skillLevel: number;
+  depth: number;
+}
+
+const STOCKFISH_OPPONENTS: StockfishOpponent[] = [
+  { id: "sprout", name: "Sprout", elo: 450, skillLevel: 0, depth: 2 },
+  { id: "club", name: "Club", elo: 900, skillLevel: 3, depth: 4 },
+  { id: "tactician", name: "Tactician", elo: 1350, skillLevel: 7, depth: 7 },
+  { id: "candidate", name: "Candidate", elo: 1750, skillLevel: 12, depth: 10 },
+  { id: "master", name: "Master", elo: 2150, skillLevel: 16, depth: 13 },
+  { id: "rigby", name: "Rigby 19", elo: 2600, skillLevel: 20, depth: 15 },
+];
+
+type MatchMode = "human_vs_ai" | "ai_vs_bot";
 
 const SESSION_CONFIG_KEY = "rigby_chess_llm_cfg_v1";
 
@@ -75,7 +99,20 @@ export function LlmClient() {
     insaneMode: false,
   });
   const [rememberSession, setRememberSession] = React.useState(true);
+  const [matchMode, setMatchMode] = React.useState<MatchMode>("human_vs_ai");
+  const [selectedBotId, setSelectedBotId] = React.useState<string>("tactician");
   const [playerColor, setPlayerColor] = React.useState<Color>("w");
+  const [paused, setPaused] = React.useState(false);
+
+  const selectedBot =
+    STOCKFISH_OPPONENTS.find((b) => b.id === selectedBotId) || STOCKFISH_OPPONENTS[2];
+  const workerRef = React.useRef<Worker | null>(null);
+  const pausedRef = React.useRef(false);
+  pausedRef.current = paused;
+  const matchModeRef = React.useRef<MatchMode>(matchMode);
+  matchModeRef.current = matchMode;
+  const selectedBotRef = React.useRef<StockfishOpponent>(selectedBot);
+  selectedBotRef.current = selectedBot;
 
   const chessRef = React.useRef<Chess>(new Chess());
   const fenStackRef = React.useRef<string[]>([new Chess().fen()]);
@@ -105,6 +142,33 @@ export function LlmClient() {
   const premoveRef = React.useRef<PremoveSpec | null>(null);
   premoveRef.current = premove;
   const gameSessionRef = React.useRef(0);
+  const triggerNextTurnRef = React.useRef<() => void>(() => {});
+
+  const ensureStockfishWorker = React.useCallback((): Promise<Worker> => {
+    return new Promise((resolve) => {
+      if (workerRef.current) return resolve(workerRef.current);
+      const w = new Worker("/stockfish/stockfish-19-lite-single.js");
+      w.onmessage = (ev) => {
+        const line = String(ev.data || "");
+        if (line.includes("uciok")) w.postMessage("isready");
+        else if (line.includes("readyok")) {
+          workerRef.current = w;
+          resolve(w);
+        }
+      };
+      w.postMessage("uci");
+    });
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      try {
+        workerRef.current?.terminate();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   // Restore non-persistent session config if saved
   React.useEffect(() => {
@@ -197,8 +261,12 @@ export function LlmClient() {
       const c = chessRef.current;
       if (c.history().length < 2) return;
       const aiLabel = `AI: ${config.model || config.provider}`;
-      c.setHeader("White", playerColor === "w" ? "Player" : aiLabel);
-      c.setHeader("Black", playerColor === "b" ? "Player" : aiLabel);
+      const oppLabel =
+        matchModeRef.current === "ai_vs_bot"
+          ? `${selectedBotRef.current.name} (${selectedBotRef.current.elo})`
+          : "Player";
+      c.setHeader("White", playerColor === "w" ? oppLabel : aiLabel);
+      c.setHeader("Black", playerColor === "b" ? oppLabel : aiLabel);
       c.setHeader("Result", result);
       try {
         const res = await fetch("/api/games/bot", {
@@ -210,8 +278,8 @@ export function LlmClient() {
             result,
             termination,
             playerColor,
-            botName: aiLabel,
-            botElo: 1500,
+            botName: matchModeRef.current === "ai_vs_bot" ? `${aiLabel} vs ${oppLabel}` : aiLabel,
+            botElo: selectedBotRef.current.elo,
           }),
         });
         const data = await res.json();
@@ -232,14 +300,26 @@ export function LlmClient() {
     if (c.isCheckmate()) {
       const winnerColor = c.turn() === "w" ? "b" : "w";
       result = winnerColor === "w" ? "1-0" : "0-1";
-      text =
-        winnerColor === playerColor
-          ? lang === "ru"
-            ? "Мат — вы победили!"
-            : "Checkmate — you win!"
-          : lang === "ru"
-            ? "Мат — ИИ победил"
-            : "Checkmate — AI wins";
+      if (matchModeRef.current === "ai_vs_bot") {
+        const aiColor: Color = playerColor === "w" ? "b" : "w";
+        text =
+          winnerColor === aiColor
+            ? lang === "ru"
+              ? `Мат — ИИ (${config.model || "LLM"}) победил!`
+              : `Checkmate — AI (${config.model || "LLM"}) wins!`
+            : lang === "ru"
+              ? `Мат — ${selectedBotRef.current.name} победил!`
+              : `Checkmate — ${selectedBotRef.current.name} wins!`;
+      } else {
+        text =
+          winnerColor === playerColor
+            ? lang === "ru"
+              ? "Мат — вы победили!"
+              : "Checkmate — you win!"
+            : lang === "ru"
+              ? "Мат — ИИ победил"
+              : "Checkmate — AI wins";
+      }
       termination = "checkmate";
     } else if (c.isStalemate()) {
       text = lang === "ru" ? "Пат" : "Stalemate";
@@ -255,7 +335,94 @@ export function LlmClient() {
     playChessSound("gameEnd", muted, settings.soundVolume);
     saveCompletedAiGame(result, termination);
     return true;
-  }, [lang, muted, playerColor, saveCompletedAiGame, settings.soundVolume]);
+  }, [config.model, lang, muted, playerColor, saveCompletedAiGame, settings.soundVolume]);
+
+  const requestStockfishBotMove = React.useCallback(async () => {
+    const c = chessRef.current;
+    if (c.isGameOver() || pausedRef.current) return;
+    const sessionToken = gameSessionRef.current;
+    const bot = selectedBotRef.current;
+
+    setThinking(true);
+    try {
+      const w = await ensureStockfishWorker();
+      if (gameSessionRef.current !== sessionToken || pausedRef.current) {
+        setThinking(false);
+        return;
+      }
+
+      const bestUci = await new Promise<string | null>((resolve) => {
+        const handler = (ev: MessageEvent) => {
+          const line = String(ev.data || "");
+          if (line.startsWith("bestmove")) {
+            w.removeEventListener("message", handler);
+            const parts = line.split(/\s+/);
+            resolve(parts[1] && parts[1] !== "(none)" ? parts[1] : null);
+          }
+        };
+        w.addEventListener("message", handler);
+        w.postMessage(`setoption name Skill Level value ${bot.skillLevel}`);
+        w.postMessage(`position fen ${c.fen()}`);
+        w.postMessage(`go depth ${bot.depth}`);
+      });
+
+      if (gameSessionRef.current !== sessionToken || pausedRef.current) {
+        setThinking(false);
+        return;
+      }
+
+      let moved = null;
+      if (bestUci && bestUci.length >= 4) {
+        try {
+          moved = c.move({
+            from: bestUci.slice(0, 2) as Square,
+            to: bestUci.slice(2, 4) as Square,
+            promotion: (bestUci[4] as "q" | "r" | "b" | "n" | undefined) || "q",
+          });
+        } catch {
+          moved = null;
+        }
+      }
+      if (!moved) {
+        const fallbackMoves = c.moves({ verbose: true });
+        if (fallbackMoves.length > 0) {
+          const pick = fallbackMoves[Math.floor(Math.random() * fallbackMoves.length)];
+          moved = c.move({ from: pick.from, to: pick.to, promotion: pick.promotion });
+        }
+      }
+
+      if (moved) {
+        plyCountRef.current += 1;
+        fenStackRef.current.push(c.fen());
+        setChaosArrow(null);
+        setFen(c.fen());
+        setMoves((prev) => [...prev, { san: moved.san, from: moved.from, to: moved.to }]);
+        setLog((prev) => [
+          {
+            ply: plyCountRef.current,
+            san: moved.san,
+            by: "bot",
+            actorLabel: `${bot.name} (${bot.elo})`,
+          },
+          ...prev,
+        ]);
+        playChessSound(
+          c.inCheck() ? "check" : moved.captured ? "capture" : "move",
+          muted,
+          settings.soundVolume
+        );
+      }
+
+      setThinking(false);
+      if (checkGameOver()) return;
+
+      if (!pausedRef.current && gameSessionRef.current === sessionToken) {
+        window.setTimeout(() => triggerNextTurnRef.current(), 350);
+      }
+    } catch {
+      if (gameSessionRef.current === sessionToken) setThinking(false);
+    }
+  }, [checkGameOver, ensureStockfishWorker, muted, settings.soundVolume]);
 
   const requestAiMove = React.useCallback(async () => {
     const c = chessRef.current;
@@ -449,7 +616,14 @@ export function LlmClient() {
 
       if (checkGameOver()) return;
 
-      // Execute queued premove if still legal
+      if (matchModeRef.current === "ai_vs_bot") {
+        if (!pausedRef.current && gameSessionRef.current === sessionToken) {
+          window.setTimeout(() => void requestStockfishBotMove(), 380);
+        }
+        return;
+      }
+
+      // Execute queued premove if still legal (human vs AI)
       const pm = premoveRef.current;
       if (pm && updatedChess.turn() === playerColor) {
         setPremove(null);
@@ -498,8 +672,21 @@ export function LlmClient() {
     moves,
     muted,
     playerColor,
+    requestStockfishBotMove,
     settings.soundVolume,
   ]);
+
+  triggerNextTurnRef.current = () => {
+    const c = chessRef.current;
+    if (c.isGameOver() || pausedRef.current) return;
+    if (matchModeRef.current === "ai_vs_bot") {
+      if (c.turn() === playerColor) {
+        void requestStockfishBotMove();
+      } else {
+        void requestAiMove();
+      }
+    }
+  };
 
   const startNewGame = (color: Color = playerColor) => {
     const preset = LLM_PROVIDERS.find((p) => p.id === config.provider);
@@ -521,6 +708,8 @@ export function LlmClient() {
     fenStackRef.current = [chessRef.current.fen()];
     plyCountRef.current = 0;
     setPlayerColor(color);
+    setPaused(false);
+    pausedRef.current = false;
     setFen(chessRef.current.fen());
     setMoves([]);
     setLog([]);
@@ -537,7 +726,14 @@ export function LlmClient() {
     setStarted(true);
     setThinking(false);
 
-    if (color === "b") {
+    if (matchMode === "ai_vs_bot") {
+      // In AI vs Bot, `playerColor` is the Stockfish Bot's color and the opposite color is the LLM's color
+      if (color === "w") {
+        window.setTimeout(() => void requestStockfishBotMove(), 200);
+      } else {
+        window.setTimeout(() => void requestAiMove(), 200);
+      }
+    } else if (color === "b") {
       window.setTimeout(() => void requestAiMove(), 150);
     }
   };
@@ -708,14 +904,54 @@ export function LlmClient() {
           flipped={playerColor === "b"}
           lastMove={lastMove}
           arrows={chaosArrow ? [chaosArrow] : []}
-          interactive={started && !status && !thinking}
-          playerColor={playerColor}
-          allowPremoves={true}
+          interactive={matchMode === "human_vs_ai" && started && !status && !thinking}
+          playerColor={matchMode === "human_vs_ai" ? playerColor : null}
+          allowPremoves={matchMode === "human_vs_ai"}
           premove={premove}
           muted={muted}
           onPremoveChange={setPremove}
           onMoveAttempt={handlePlayerMove}
         />
+
+        {matchMode === "ai_vs_bot" && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#0c0c0f] px-3 py-2 text-xs text-zinc-300">
+            <span className="flex items-center gap-2">
+              <Bot className="h-3.5 w-3.5 text-zinc-400" />
+              <span className="font-semibold text-white">{selectedBot.name}</span>
+              <span className="font-mono text-zinc-500">({selectedBot.elo} Elo)</span>
+              <span className="text-zinc-500">
+                · {playerColor === "w" ? (lang === "ru" ? "Белые" : "White") : (lang === "ru" ? "Чёрные" : "Black")}
+              </span>
+            </span>
+            {started && !status && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const nextPaused = !paused;
+                  setPaused(nextPaused);
+                  pausedRef.current = nextPaused;
+                  if (!nextPaused && !thinking) {
+                    window.setTimeout(() => triggerNextTurnRef.current(), 120);
+                  }
+                }}
+                className="h-7 text-xs"
+              >
+                {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+                <span>
+                  {paused
+                    ? lang === "ru"
+                      ? "Продолжить"
+                      : "Resume"
+                    : lang === "ru"
+                      ? "Пауза"
+                      : "Pause"}
+                </span>
+              </Button>
+            )}
+          </div>
+        )}
 
         {aiError && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
@@ -782,6 +1018,64 @@ export function LlmClient() {
                   : "Plug in OpenAI, Gemini, Claude, OpenRouter, or your own local Ollama. Keys are never stored on the server; illegal moves are auto-retried and tracked."}
               </p>
             </div>
+
+            {/* Match Mode: Human vs AI or AI vs Stockfish Bot */}
+            <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-white/[0.08] bg-[#09090b] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  gameSessionRef.current += 1;
+                  setThinking(false);
+                  setStarted(false);
+                  setMatchMode("human_vs_ai");
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  matchMode === "human_vs_ai"
+                    ? "bg-white/[0.12] text-white"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                <User className="h-3.5 w-3.5" />
+                <span>{lang === "ru" ? "Вы vs ИИ" : "You vs AI"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  gameSessionRef.current += 1;
+                  setThinking(false);
+                  setStarted(false);
+                  setMatchMode("ai_vs_bot");
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  matchMode === "ai_vs_bot"
+                    ? "bg-[var(--brand,#FF5A1F)] text-white"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5" />
+                <span>{lang === "ru" ? "ИИ vs Бот" : "AI vs Bot"}</span>
+              </button>
+            </div>
+
+            {matchMode === "ai_vs_bot" && (
+              <div className="space-y-1.5">
+                <Label className="text-xs text-zinc-400">
+                  {lang === "ru" ? "Противник Stockfish 19" : "Stockfish 19 Opponent"}
+                </Label>
+                <Select value={selectedBotId} onValueChange={setSelectedBotId}>
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STOCKFISH_OPPONENTS.map((b) => (
+                      <SelectItem key={b.id} value={b.id}>
+                        {b.name} ({b.elo} Elo)
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             {/* Provider Picker */}
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
@@ -895,7 +1189,13 @@ export function LlmClient() {
 
                 <div className="space-y-1.5">
                   <Label className="text-xs text-zinc-400">
-                    {lang === "ru" ? "Ваш цвет" : "Your Color"}
+                    {matchMode === "ai_vs_bot"
+                      ? lang === "ru"
+                        ? "Цвет бота (ИИ — другой)"
+                        : "Bot Color (AI plays opposite)"
+                      : lang === "ru"
+                        ? "Ваш цвет"
+                        : "Your Color"}
                   </Label>
                   <div className="flex items-center gap-2">
                     <Button
@@ -1028,13 +1328,17 @@ export function LlmClient() {
                 onClick={() => startNewGame()}
                 className="flex-1"
               >
-                {started
-                  ? (lang === "ru" ? "Заново vs " : "Restart vs ") + (config.model || "AI")
-                  : (lang === "ru" ? "Начать vs " : "Play vs ") + (config.model || "AI")}
+                {matchMode === "ai_vs_bot"
+                  ? started
+                    ? `${lang === "ru" ? "Заново" : "Restart"}: ${config.model || "AI"} vs ${selectedBot.name}`
+                    : `${lang === "ru" ? "Смотреть" : "Watch"}: ${config.model || "AI"} vs ${selectedBot.name}`
+                  : started
+                    ? (lang === "ru" ? "Заново vs " : "Restart vs ") + (config.model || "AI")
+                    : (lang === "ru" ? "Начать vs " : "Play vs ") + (config.model || "AI")}
               </Button>
             </div>
 
-            {started && !status && (
+            {started && !status && matchMode === "human_vs_ai" && (
               <div className="flex flex-wrap gap-2 pt-2 border-t border-white/[0.08]">
                 <Button
                   type="button"
@@ -1105,7 +1409,13 @@ export function LlmClient() {
                               : "text-zinc-300"
                         }
                       >
-                        #{Math.ceil(entry.ply / 2)} {entry.by === "ai" ? config.model : "You"}: {entry.san}
+                        #{Math.ceil(entry.ply / 2)}{" "}
+                        {entry.by === "ai"
+                          ? config.model
+                          : entry.by === "bot"
+                            ? entry.actorLabel || selectedBot.name
+                            : "You"}
+                        : {entry.san}
                       </span>
                       <span className="text-[10px] text-zinc-500">
                         {entry.latencyMs ? `${(entry.latencyMs / 1000).toFixed(1)}s` : ""}
